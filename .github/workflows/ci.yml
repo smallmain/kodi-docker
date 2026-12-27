@@ -90,9 +90,9 @@ jobs:
             --security-opt no-new-privileges \
             -e KODI_VIDEO_BACKEND=drm -e KODI_DRM_WAIT=1 \
             -e LOCAL_UID=1000 -e LOCAL_GID=1001 -e KODI_DRY_RUN=1 \
-            kodi-docker:ci bash -ec '
+            kodi-docker:ci bash -eo pipefail -c '
               for start in 1 2; do
-                entrypoint.sh | grep -Fx "[entrypoint] command: kodi --windowing=gbm --standalone --audio-backend=alsa"
+                entrypoint.sh | grep -Fx "[entrypoint] command: /usr/local/lib/kodi/kodi.bin --windowing=gbm --standalone --audio-backend=alsa"
               done
               test "$(gosu kodi id -G)" = 1001
               test "$(stat -c %u:%g /config)" = 1000:1001

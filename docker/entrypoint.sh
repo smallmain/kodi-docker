@@ -108,7 +108,9 @@ resolve_kodi_executable() {
       candidates=(kodi-wayland kodi)
       ;;
     drm)
-      candidates=(kodi-gbm kodi kodi-standalone)
+      # Signal the player directly. The upstream shell wrapper can exit on
+      # SIGTERM before the child has saved the profile and released DRM.
+      candidates=(/usr/local/lib/kodi/kodi.bin kodi-gbm kodi kodi-standalone)
       ;;
     *)
       die "unsupported backend while resolving Kodi executable: ${backend}"
@@ -170,6 +172,11 @@ case "${KODI_DRY_RUN}" in
   *)
     die "KODI_DRY_RUN must be 0 or 1"
     ;;
+esac
+
+case "${KODI_DRM_WAIT}" in
+  0|1) ;;
+  *) die "KODI_DRM_WAIT must be 0 or 1" ;;
 esac
 
 mkdir -p /config /media
