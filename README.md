@@ -82,7 +82,7 @@ docker compose --env-file tv/.env -f compose.tv.yaml logs -f kodi-tv
 | `TV_FRAME_STATS` | Set to 1 to log frame counts for input, decoding, presentation and queuing about every five seconds. Defaults to 0. |
 | `KODI_REMOTE_IP`, `KODI_REMOTE_CIDR` | Leave both blank to disable the forwarder. To opt in, supply one assigned IPv4 address and its trusted private subnet, e.g. `192.168.50.20` and `192.168.50.0/24`. |
 
-Choose Screen Mirroring in Control Center on an Apple device to share the screen with sound. The audio output selector sends audio only and shows an AirPlay Audio notice on the TV. Some protected video may restrict mirroring.
+Choose Screen Mirroring in Control Center on an Apple device to share the screen with sound. The audio output selector sends audio only and shows an AirPlay Audio notice on the TV. Some protected video may restrict mirroring. Audio-only playback completes the AirPlay handshake while Kodi releases HDMI. Allow a few seconds for the switch. If a video app sends no sound in this mode, choose Screen Mirroring instead.
 
 The image registers [76 optional add-ons](tv/build/tv-addons.txt), including FFmpeg Direct and OpenMPT. An empty profile works. Back up an existing profile and stop the previous player before reusing it. Kodi retains its service, unknown-source and add-on settings. UxPlay stores its generated identity in `/config/.airplay`. The sample mounts just the profile and selected devices, uses `no-new-privileges` and runs both players as the mapped user.
 

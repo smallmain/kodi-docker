@@ -20,8 +20,6 @@ static void get_stream_status_name''')
 v.write_text(s)
 a=Path('renderers/audio_renderer.c')
 s=edit(a.read_text(),'#include "audio_renderer.h"','#include "audio_renderer.h"\n#include "tv-output.h"')
-s=edit(s,'    get_renderer_type(ct, &id);',"""    get_renderer_type(ct, &id);
-    if (id >= 0 && !renderer) tv_output('A', 1);""")
 s=edit(s,'        renderer = NULL;\n    }\n}\n\nstatic void get_renderer_type',"""        renderer = NULL;
         tv_output('A', 0);
     }
@@ -72,3 +70,38 @@ s=s[:i]+edit(s[i:],'        gst_app_src_push_buffer (GST_APP_SRC(renderer->appsr
         if (g_strcmp0(getenv("TV_FRAME_STATS"), "1") == 0)
             tv_counts(renderer->pipeline, ++renderer->tv_received, &renderer->tv_last_stats);''')
 v.write_text(s)
+
+# SETUP sends its reply only after audio_renderer_start returns. An ALAC
+# sender can time out waiting for Kodi to relinquish HDMI. Acknowledge
+# SETUP immediately and let the audio thread poll for exclusive ownership.
+s=edit(a.read_text(), 'static audio_renderer_t *renderer = NULL;', '''static audio_renderer_t *renderer = NULL;
+static gboolean tv_wait_audio = FALSE;''')
+s=edit(s, "    get_renderer_type(ct, &id);", '''    get_renderer_type(ct, &id);
+    if (id >= 0 && !renderer && *ct == 2 && tv_fd('A') >= 0) {
+        renderer = renderer_type[id];
+        tv_request('A', 1);
+        tv_wait_audio = TRUE;
+        return;
+    }
+    if (id >= 0 && !renderer) tv_output('A', 1);
+    if (id >= 0 && tv_wait_audio && *ct != renderer->ct) {
+        tv_ready('A', 12000);
+        tv_wait_audio = FALSE;
+    }''')
+s=edit(s,'void audio_renderer_stop() {','''void audio_renderer_stop() {
+    if (tv_wait_audio) {
+        tv_ready('A', 12000);
+        tv_wait_audio = FALSE;
+        renderer = NULL;
+        tv_output('A', 0);
+        return;
+    }''')
+s=edit(s,'    if (!render_audio) return;', '''    if (tv_wait_audio) {
+        if (!tv_ready('A', 0)) return;
+        tv_wait_audio = FALSE;
+        gst_element_set_state(renderer->pipeline, GST_STATE_PLAYING);
+        gst_audio_pipeline_base_time = gst_element_get_base_time(renderer->appsrc);
+        g_printerr("[audio] ALAC output active\\n");
+    }
+    if (!render_audio) return;''')
+a.write_text(s)

@@ -83,7 +83,7 @@ docker compose --env-file tv/.env -f compose.tv.yaml logs -f kodi-tv
 | `TV_FRAME_STATS` | 默认 0。设为 1 后，镜像时每隔约 5 秒打印输入、解码、显示和排队数量。 |
 | `KODI_REMOTE_IP`、`KODI_REMOTE_CIDR` | 两项留空关闭转发。开启时同时填写宿主机已有的 IPv4 地址及其可信私有网段，例如 `192.168.50.20` 和 `192.168.50.0/24`。 |
 
-在 Apple 设备的控制中心，选择「屏幕镜像」投送画面和声音。音量卡片只切换声音输出，电视会显示 AirPlay 音频提示。受内容保护的视频可能不允许镜像。
+在 Apple 设备的控制中心，选择「屏幕镜像」投送画面和声音。音量卡片只切换声音输出，电视会显示 AirPlay 音频提示。受内容保护的视频可能不允许镜像。纯音频模式会在 Kodi 释放 HDMI 时完成 AirPlay 连接，声音可能稍等几秒后才开始。如果某个视频应用在此模式下不发送声音，请使用「屏幕镜像」。
 
 镜像提供 [76 个可选插件](tv/build/tv-addons.txt)，含 FFmpeg Direct 和 OpenMPT。允许空资料卷启动。复用原资料前先备份并停止原播放器。保留已有服务、未知来源及插件设置。UxPlay 生成的接收端身份保存在 `/config/.airplay`。示例只挂载资料卷和指定设备，启用 `no-new-privileges`，两个播放器都以映射后的普通用户运行。
 

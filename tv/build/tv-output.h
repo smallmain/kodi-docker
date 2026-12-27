@@ -3,18 +3,33 @@
 #include <poll.h>
 #include <stdlib.h>
 #include <sys/socket.h>
-static void tv_output(char kind, int acquire) {
+static int tv_fd(char kind) {
     const char *fd_env = getenv(kind == 'V' ? "TV_VIDEO_FD" : "TV_AUDIO_FD");
-    if (!fd_env) return;
-    int fd = atoi(fd_env);
+    return fd_env ? atoi(fd_env) : -1;
+}
+
+static void tv_request(char kind, int acquire) {
+    int fd = tv_fd(kind);
+    if (fd < 0) return;
     char request = acquire ? '+' : '-';
     if (send(fd, &request, 1, MSG_NOSIGNAL) != 1) _Exit(81);
-    if (acquire) {
-        struct pollfd pfd = {fd, POLLIN, 0};
-        char response;
-        if (poll(&pfd, 1, 12000) < 1 || recv(fd, &response, 1, 0) != 1 || response != '+')
-            _Exit(82);
-    }
+}
+
+static int tv_ready(char kind, int wait_ms) {
+    int fd = tv_fd(kind);
+    if (fd < 0) return 1;
+    struct pollfd pfd = {fd, POLLIN, 0};
+    char response;
+    int ready = poll(&pfd, 1, wait_ms);
+    if (ready == 0 && !wait_ms) return 0;
+    if (ready < 1 || recv(fd, &response, 1, 0) != 1 || response != '+')
+        _Exit(82);
+    return 1;
+}
+
+static void tv_output(char kind, int acquire) {
+    tv_request(kind, acquire);
+    if (acquire) tv_ready(kind, 12000);
 }
 
 // Use the local NTP estimate on both pipelines. Their GStreamer base times
