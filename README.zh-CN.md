@@ -79,8 +79,9 @@ docker compose --env-file tv/.env -f compose.tv.yaml logs -f kodi-tv
 | `TV_INTERFACE`、`TV_MDNS_HOST` | 填写一个局域网接口名后，在容器内启动 D-Bus 和 IPv4 Avahi。主机名默认 `kodi-tv`，省略域名后缀。 |
 | `TV_AIRPLAY`、`TV_NAME`、`TV_AIRPLAY_PORT` | 填写 `TV_INTERFACE` 并设置 `TV_AIRPLAY=1` 后接收投屏。默认关闭，播放名为 `Kodi TV`，起始端口为 `7200`。 |
 | `TV_INITIAL_VOLUME` | AirPlay 初始音量，取值为 0 到 100，默认 30。调整后记住最近一次音量，包括静音。该值保存在 `/config/.airplay/volume.db`，不影响 Kodi 播放音量。 |
-| `TV_AIRPLAY_SYNC` | 默认 `bounded` 用本地时钟对齐音画，忽略异常时间戳。低延迟场景可选 `off`。 |
-| `TV_FRAME_STATS` | 默认 0。设为 1 后，镜像时每隔约 5 秒打印输入、解码、显示和排队数量。 |
+| `TV_AIRPLAY_SYNC` | 默认 `bounded` 用本地时钟对齐音画，忽略异常时间戳。`off` 会关闭时间戳同步，可能导致音画偏移。 |
+| `TV_AIRPLAY_LATENCY` | 默认为 `normal`。在稳定的局域网中，建议用 `low` 配合 `bounded`。镜像的音视频同步余量由 90 降至 30 毫秒，镜像和纯音频的 ALSA 缓冲由 80 降至 40 毫秒。如果出现断音可改回 `normal`。 |
+| `TV_FRAME_STATS` | 默认 0。设为 1 后，每隔约 5 秒打印镜像的输入、解码、显示和排队数量，并在音频中断或跳包时记录间隔与跳过的包数。 |
 | `KODI_REMOTE_IP`、`KODI_REMOTE_CIDR` | 两项留空关闭转发。开启时同时填写宿主机已有的 IPv4 地址及其可信私有网段，例如 `192.168.50.20` 和 `192.168.50.0/24`。 |
 
 在 Apple 设备的控制中心，选择「屏幕镜像」投送画面和声音。音量卡片只切换声音输出，电视会显示 AirPlay 音频提示。受内容保护的视频可能不允许镜像。纯音频模式会在 Kodi 释放 HDMI 时完成 AirPlay 连接，声音可能稍等几秒后才开始。如果某个视频应用在此模式下不发送声音，请使用「屏幕镜像」。

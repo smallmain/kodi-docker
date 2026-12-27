@@ -54,6 +54,7 @@ class SettingsTests(unittest.TestCase):
         for change in (
             {"LOCAL_UID": "0"}, {"LOCAL_GID": "00"}, {"TV_AIRPLAY": "1"},
             {"TV_INITIAL_VOLUME": "101"}, {"TV_INITIAL_VOLUME": "-3"}, {"TV_AIRPLAY_SYNC": "other"},
+            {"TV_AIRPLAY_LATENCY": "invalid"},
             {"TV_AIRPLAY_PORT": "65534"}, {"TV_INTERFACE": "eth0,eth1"},
             {"TV_MDNS_HOST": "a\npublish-addresses=yes"}, {"TV_CONNECTOR": "../other"},
             {"TV_VIDEO_DECODER": "fakesink ! filesrc"}, {"TV_AUDIO_DEVICE": "a ! b"},
@@ -77,6 +78,17 @@ class SettingsTests(unittest.TestCase):
         self.assertIn("max-size-buffers=30", args[args.index("-vc") + 1])
         self.assertIn("driver-name=i915 connector-id=42", args[args.index("-vs") + 1])
         self.assertTrue(args[args.index("-as") + 1].endswith("device=hdmi:CARD=0,DEV=0"))
+        self.assertIn("buffer-time=80000 latency-time=10000", args[args.index("-as") + 1])
+
+    def test_airplay_faster_resume_keeps_clock_sync(self):
+        env = dict(USER, TV_AIRPLAY_LATENCY="low", TV_VIDEO_DECODER="vah264dec")
+        configure(env)
+        with patch.dict(os.environ, env, clear=True), patch.object(session, "device_id", return_value="test"):
+            args = session.receiver_command("7")
+        self.assertIn("buffer-time=40000 latency-time=5000 discont-wait=0", args[args.index("-as") + 1])
+        self.assertEqual(args[args.index("-vsync") + 1], "-vc")
+        self.assertIn("max-size-buffers=30", args[args.index("-vc") + 1])
+        self.assertIn("vah264dec", args)
 
     def test_airplay_low_latency_and_initial_volume(self):
         env = dict(USER, TV_AIRPLAY_SYNC="off", TV_INITIAL_VOLUME="47")

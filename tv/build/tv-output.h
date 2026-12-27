@@ -36,6 +36,10 @@ static void tv_output(char kind, int acquire) {
 // differ because the two sinks acquire HDMI independently. Discard a stale
 // clock mapping after a pause or a multi-second display handover.
 #include <gst/gst.h>
+static inline gint64 tv_lead_time(void) {
+    return (g_strcmp0(getenv("TV_AIRPLAY_LATENCY"), "low") == 0 ? 30 : 90) * GST_MSECOND;
+}
+
 static GstClockTime tv_pts(GstElement *source, guint64 local_ntp) {
     const guint64 now = (guint64) g_get_real_time() * 1000;
     GstClockTime running = gst_element_get_current_running_time(source);
@@ -43,7 +47,7 @@ static GstClockTime tv_pts(GstElement *source, guint64 local_ntp) {
     gint64 delta = 0;
     if (local_ntp >= now - 200 * GST_MSECOND && local_ntp <= now + 350 * GST_MSECOND)
         delta = (gint64) local_ntp - (gint64) now;
-    const gint64 target = (gint64) running + delta + 90 * GST_MSECOND;
+    const gint64 target = (gint64) running + delta + tv_lead_time();
     return target > 0 ? (GstClockTime) target : 0;
 }
 

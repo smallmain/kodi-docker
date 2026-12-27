@@ -25,13 +25,15 @@ RUN apt-get -o Acquire::Retries=3 update && apt-get install -y --no-install-reco
 # UxPlay v1.73.7. Keep the renderer patches tied to this commit.
 ADD https://github.com/FDH2/UxPlay.git#df67c212a433cf6dda3676dd40c097900d24e645 ./
 COPY tv/build/tv-output.h renderers/
-COPY tv/build/prepare.py tv/build/tv-volume.h tv/build/test-output.cpp ./
+COPY tv/build/prepare.py tv/build/tv-volume.h tv/build/test-output.cpp tv/build/test-audio.c ./
 RUN set -eu; \
     pkg-config --cflags --libs gstreamer-1.0 > /tmp/gst-flags; \
     g++ -std=c++17 -pthread test-output.cpp @/tmp/gst-flags -o /tmp/check-tv; \
     export TV_VOLUME_FILE=/tmp/volume; \
     /tmp/check-tv -21 -13.125; /tmp/check-tv -13.125 -144; /tmp/check-tv -144 -18
 RUN python3 prepare.py \
+    && cc -ffunction-sections -Wl,--gc-sections test-audio.c -o /tmp/check-audio \
+    && /tmp/check-audio \
     && cmake -S . -B build -DNO_MARCH_NATIVE=ON -DNO_X11_DEPS=ON -DCMAKE_BUILD_TYPE=Release \
     && cmake --build build --parallel 2
 

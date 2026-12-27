@@ -11,6 +11,10 @@ static double initial_volume = -21.0;
 
 int main(int argc, char **argv) {
     assert(argc == 3);
+    unsetenv("TV_AIRPLAY_LATENCY");
+    assert(tv_lead_time() == 90 * GST_MSECOND);
+    assert(setenv("TV_AIRPLAY_LATENCY", "low", 1) == 0);
+    assert(tv_lead_time() == 30 * GST_MSECOND);
     int sockets[2];
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, sockets) == 0);
     char text[32];

@@ -105,3 +105,54 @@ s=edit(s,'    if (!render_audio) return;', '''    if (tv_wait_audio) {
     }
     if (!render_audio) return;''')
 a.write_text(s)
+
+# A missing audio packet must not block playback until the entire 256-slot
+# ring fills. Keep the original ring for pre-sync bursts and late arrivals.
+b = Path("lib/raop_buffer.c")
+s = b.read_text()
+start = s.index("    if (no_resend) {", s.index("raop_buffer_dequeue("))
+end = s.index("    entry->filled = 0;", start)
+s = edit(s, s[start:end], """    if (!entry->filled) {
+        // Leave room for three more packets after the first one behind
+        // a single hole. Larger jumps (e.g. after pause) expire sooner.
+        if (!no_resend && entry_count <= 4) return NULL;
+        // Advance over a whole gap now. Returning NULL for each skipped
+        // packet would require another incoming packet for every hole.
+        do {
+            raop_buffer->first_seqnum++;
+            if (--entry_count <= 0) return NULL;
+            entry = &raop_buffer->entries[raop_buffer->first_seqnum % RAOP_BUFFER_LENGTH];
+        } while (!entry->filled);
+    }
+    raop_buffer->first_seqnum++;
+""")
+b.write_text(s)
+
+# Discard pending packets on an explicit FLUSH only. Do not reset the
+# sender's clock mapping, tear down HDMI, or flush on volume changes.
+r = Path("lib/raop_rtp.c")
+r.write_text(edit(r.read_text(), "    if (flush != NO_FLUSH) {", """    if (flush != NO_FLUSH) {
+        raop_buffer_flush(raop_rtp->buffer, flush);"""))
+
+# The system clock is obtained once for all audio formats.
+s = edit(a.read_text(), "        g_object_unref(clock);\n    }",
+         "    }\n    gst_object_unref(clock);")
+s = edit(s, "    unsigned char ct;", """    unsigned char ct;
+    gint64 tv_last_audio;
+    guint16 tv_next_seq;""")
+s = edit(s, "    if (valid) {", r"""    if (valid) {
+        gint64 now = g_get_monotonic_time();
+        gint64 gap = now - renderer->tv_last_audio;
+        guint16 skipped = *seqnum - renderer->tv_next_seq;
+        if (renderer->tv_last_audio && (skipped || gap > 150000)) {
+            // Let decoders and the resampler start at the new timestamp.
+            GST_BUFFER_FLAG_SET(buffer, GST_BUFFER_FLAG_DISCONT);
+            if (g_strcmp0(getenv("TV_FRAME_STATS"), "1") == 0)
+                g_printerr("[audio] gap_ms=%" G_GINT64_FORMAT " skipped=%u\n",
+                           gap / 1000, (unsigned) skipped);
+        }
+        renderer->tv_last_audio = now;
+        renderer->tv_next_seq = *seqnum + 1;""")
+s = edit(s, "void audio_renderer_stop() {", """void audio_renderer_stop() {
+    if (renderer) renderer->tv_last_audio = 0;""")
+a.write_text(s)

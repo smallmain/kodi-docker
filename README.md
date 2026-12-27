@@ -78,8 +78,9 @@ docker compose --env-file tv/.env -f compose.tv.yaml logs -f kodi-tv
 | `TV_INTERFACE`, `TV_MDNS_HOST` | Supply one LAN interface to start container-local D-Bus and IPv4 Avahi. The host label defaults to `kodi-tv` without a domain suffix. |
 | `TV_AIRPLAY`, `TV_NAME`, `TV_AIRPLAY_PORT` | Set `TV_AIRPLAY=1` with `TV_INTERFACE` to accept casts. Defaults are off, `Kodi TV` and base port `7200`. |
 | `TV_INITIAL_VOLUME` | AirPlay starts at 30 on a scale of 0 to 100 until the first adjustment. The receiver remembers the last setting, including mute, in `/config/.airplay/volume.db`. Kodi volume stays independent. |
-| `TV_AIRPLAY_SYNC` | The default `bounded` mode uses the local clock to synchronize audio and video, ignoring stale timestamps. Use `off` for low latency. |
-| `TV_FRAME_STATS` | Set to 1 to log frame counts for input, decoding, presentation and queuing about every five seconds. Defaults to 0. |
+| `TV_AIRPLAY_SYNC` | The default `bounded` mode uses the local clock to synchronize audio and video, ignoring stale timestamps. Setting `off` disables timestamp synchronization and may cause drift. |
+| `TV_AIRPLAY_LATENCY` | Defaults to `normal`. On a stable LAN, try `low` with `bounded` sync. This reduces the mirroring timing margin from 90 to 30 ms and the ALSA buffer for both mirroring and audio-only playback from 80 to 40 ms. Use `normal` if sound breaks up. |
+| `TV_FRAME_STATS` | Set to 1 to log video frame counts about every five seconds, plus audio gaps and skipped packet counts when the stream is interrupted. Defaults to 0. |
 | `KODI_REMOTE_IP`, `KODI_REMOTE_CIDR` | Leave both blank to disable the forwarder. To opt in, supply one assigned IPv4 address and its trusted private subnet, e.g. `192.168.50.20` and `192.168.50.0/24`. |
 
 Choose Screen Mirroring in Control Center on an Apple device to share the screen with sound. The audio output selector sends audio only and shows an AirPlay Audio notice on the TV. Some protected video may restrict mirroring. Audio-only playback completes the AirPlay handshake while Kodi releases HDMI. Allow a few seconds for the switch. If a video app sends no sound in this mode, choose Screen Mirroring instead.

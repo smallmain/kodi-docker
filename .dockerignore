@@ -4,6 +4,7 @@
 !tv/build/tv-output.h
 !tv/build/tv-volume.h
 !tv/build/test-output.cpp
+!tv/build/test-audio.c
 !tv/build/tv-addons.txt
 !tv/build/configure-client
 !tv/build/compile-web

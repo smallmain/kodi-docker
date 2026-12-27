@@ -47,6 +47,9 @@ def device_id():
 def receiver_command(output):
     driver = os.environ.get("TV_DRM_DRIVER")
     sink = "kmssink" + (f" driver-name={driver}" if driver else "")
+    audio = ("buffer-time=40000 latency-time=5000 discont-wait=0"
+             if os.environ["TV_AIRPLAY_LATENCY"] == "low"
+             else "buffer-time=80000 latency-time=10000")
     return [
         "/usr/local/bin/uxplay", "-n", os.environ["TV_NAME"], "-nh",
         "-m", device_id(), "-p", os.environ["TV_AIRPLAY_PORT"],
@@ -60,7 +63,7 @@ def receiver_command(output):
                "identity name=tv_decoded signal-handoffs=false ! queue name=tv_pending leaky=downstream max-size-buffers=30 max-size-bytes=0 max-size-time=550000000",
         "-vs", f"{sink} connector-id={output} force-modesetting=true restore-crtc=true qos=false max-lateness=-1",
         "-as", "audio/x-raw,format=S16LE,channels=2,rate=48000 ! "
-               "alsasink buffer-time=80000 latency-time=10000 device=" + os.environ["TV_AUDIO_DEVICE"],
+               f"alsasink {audio} device=" + os.environ["TV_AUDIO_DEVICE"],
     ]
 
 
