@@ -42,31 +42,40 @@ ensure_user_uid_gid() {
   local target_group="$2"
 
   if id kodi >/dev/null 2>&1; then
-    usermod -o -u "${target_uid}" -g "${target_group}" -d /config -M -s /usr/sbin/nologin kodi
+    usermod -o -u "${target_uid}" -g "${target_group}" -d /config -s /usr/sbin/nologin kodi
   else
     useradd -o -u "${target_uid}" -g "${target_group}" -d /config -M -s /usr/sbin/nologin kodi
   fi
 }
 
-add_device_group() {
-  local path="$1"
-  local fallback_name="$2"
-  local gid
-  local group_name
-
-  [[ -e "${path}" ]] || return 0
-  gid="$(stat -c '%g' "${path}" 2>/dev/null || true)"
-  [[ -n "${gid}" ]] || return 0
-
-  group_name="$(getent group "${gid}" | cut -d: -f1 || true)"
-  if [[ -z "${group_name}" ]]; then
-    group_name="${fallback_name}"
-    if ! getent group "${group_name}" >/dev/null 2>&1; then
-      groupadd -o -g "${gid}" "${group_name}" >/dev/null 2>&1 || true
+add_device_groups() {
+  local path gid group_name
+  local -A seen=()
+  # Docker creates root-owned parent directories. Only the character devices
+  # carry the host's actual video, render, audio and input group IDs.
+  for path in /dev/dri/card* /dev/dri/renderD* /dev/snd/* /dev/input/event* /dev/input/js* /dev/cec*; do
+    [[ -c "${path}" ]] || continue
+    gid="$(stat -c '%g' "${path}")"
+    [[ "${gid}" != 0 && -z "${seen[${gid}]:-}" ]] || continue
+    seen[${gid}]=1
+    if ! group_name="$(getent group "${gid}" | cut -d: -f1)"; then
+      group_name="kodi-device-${gid}"
+      groupadd -g "${gid}" "${group_name}"
     fi
-  fi
+    usermod -a -G "${group_name}" kodi
+  done
+}
 
-  usermod -a -G "${group_name}" kodi >/dev/null 2>&1 || true
+drm_connected() {
+  local connector card status
+  for connector in /sys/class/drm/card*-*; do
+    card="${connector##*/}"
+    [[ -c "/dev/dri/${card%%-*}" && -r "${connector}/status" ]] || continue
+    if read -r status < "${connector}/status" && [[ "${status}" == connected ]]; then
+      return 0
+    fi
+  done
+  return 1
 }
 
 print_command() {
@@ -99,7 +108,7 @@ resolve_kodi_executable() {
       candidates=(kodi-wayland kodi)
       ;;
     drm)
-      candidates=(kodi-gbm kodi-standalone kodi)
+      candidates=(kodi-gbm kodi kodi-standalone)
       ;;
     *)
       die "unsupported backend while resolving Kodi executable: ${backend}"
@@ -125,6 +134,7 @@ KODI_AUDIO_BACKEND="${KODI_AUDIO_BACKEND:-alsa}"
 KODI_RENDERER="${KODI_RENDERER:-auto}"
 KODI_EXTRA_ARGS="${KODI_EXTRA_ARGS:-}"
 KODI_DRY_RUN="${KODI_DRY_RUN:-0}"
+KODI_DRM_WAIT="${KODI_DRM_WAIT:-0}"
 KODI_EXECUTABLE="${KODI_EXECUTABLE:-}"
 LOCAL_UID="${LOCAL_UID:-}"
 LOCAL_GID="${LOCAL_GID:-}"
@@ -201,17 +211,18 @@ case "${KODI_VIDEO_BACKEND}" in
     fi
     ;;
   drm)
-    if [[ "${resolved_kodi_executable}" == "kodi" ]]; then
-      kodi_args+=(--windowing=gbm --standalone)
-    fi
+    case "${resolved_kodi_executable##*/}" in
+      kodi|kodi.bin) kodi_args+=(--windowing=gbm --standalone) ;;
+      kodi-standalone) kodi_args+=(--windowing=gbm) ;;
+      kodi-gbm) kodi_args+=(--standalone) ;;
+    esac
     ;;
 esac
 
 kodi_args+=("--audio-backend=${KODI_AUDIO_BACKEND}")
 
 if [[ -n "${KODI_EXTRA_ARGS}" ]]; then
-  # shellcheck disable=SC2206
-  extra_args=( ${KODI_EXTRA_ARGS} )
+  read -r -a extra_args <<< "${KODI_EXTRA_ARGS}"
   kodi_args+=("${extra_args[@]}")
 fi
 
@@ -223,10 +234,10 @@ if [[ -n "${LOCAL_UID}" || -n "${LOCAL_GID}" ]]; then
   require_integer "LOCAL_GID" "${LOCAL_GID}"
   runtime_group="$(ensure_group_gid "${LOCAL_GID}")"
   ensure_user_uid_gid "${LOCAL_UID}" "${runtime_group}"
-  chown "${LOCAL_UID}:${LOCAL_GID}" /config /media >/dev/null 2>&1 || true
-  add_device_group /dev/snd kodi-audio
-  add_device_group /dev/dri kodi-video
-  add_device_group /dev/input kodi-input
+  if [[ "$(stat -c '%u:%g' /config)" != "${LOCAL_UID}:${LOCAL_GID}" ]]; then
+    chown "${LOCAL_UID}:${LOCAL_GID}" /config
+  fi
+  add_device_groups
 fi
 
 log "video backend: ${KODI_VIDEO_BACKEND}"
@@ -239,9 +250,18 @@ if [[ "${KODI_DRY_RUN}" == "1" ]]; then
   exit 0
 fi
 
-if [[ -n "${LOCAL_UID}" || -n "${LOCAL_GID}" ]]; then
-  exec gosu "kodi:${runtime_group}" "${kodi_args[@]}"
+if [[ "${KODI_VIDEO_BACKEND}" == drm && "${KODI_DRM_WAIT}" == 1 ]]; then
+  compgen -G '/dev/dri/card*' >/dev/null || die "DRM requires a mapped /dev/dri/card*"
+  if ! drm_connected; then
+    log "waiting for a display on a mapped DRM card"
+    until drm_connected; do sleep 2; done
+  fi
 fi
 
-log "LOCAL_UID/LOCAL_GID not set; running Kodi as root for compatibility"
+if [[ -n "${LOCAL_UID}" || -n "${LOCAL_GID}" ]]; then
+  # An explicit user:group would discard the supplementary device groups.
+  exec gosu kodi "${kodi_args[@]}"
+fi
+
+log "LOCAL_UID/LOCAL_GID not set; using current uid $(id -u)"
 exec "${kodi_args[@]}"

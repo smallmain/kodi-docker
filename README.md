@@ -8,7 +8,7 @@ Run Kodi in Docker with Linux HDMI output. The image is built from the official 
 
 - Linux hosts only.
 - macOS and Windows are not supported for direct HDMI output.
-- DRM/GBM mode is intended for a local seat or VT/TTY session and still requires `/dev/dri/card*` on the host.
+- DRM/GBM needs a Linux GPU with a free DRM display and a connected monitor. You can start the container over SSH.
 - Local builds are intentionally heavy because Kodi and its binary add-ons are compiled from source.
 
 ## Features
@@ -18,7 +18,7 @@ Run Kodi in Docker with Linux HDMI output. The image is built from the official 
 - Full-feature image with official binary add-ons enabled by default
 - Single image, runtime-selectable display backend: `x11`, `wayland`, `drm`
 - Runtime-selectable audio backend: `alsa`, `pulseaudio`, `pipewire`
-- Aggressive DRM compatibility profile with `/run/udev`, extra capabilities, and relaxed seccomp
+- The DRM override uses Docker’s default seccomp policy and `no-new-privileges`. The amd64 image includes the Intel iHD driver for VA-API decoding.
 - Common remote-control ports published in bridge mode while keeping Kodi's official default service state, plus an optional host-network override
 - Software rendering fallback through Mesa `llvmpipe`
 
@@ -59,7 +59,7 @@ The deployment model is `compose.yaml` plus zero or more override files. In prac
 | Base          | Yes         | `compose.yaml`               | exactly one                                | Common image, ports, `/config`, `/media`, `/dev/snd`, and environment defaults         |
 | Display       | Usually yes | `compose.x11.yaml`           | `x11`                                      | X11 socket, Xauthority mount, `/dev/dri`, `KODI_VIDEO_BACKEND=x11`                     |
 | Display       | Usually yes | `compose.wayland.yaml`       | `wayland`                                  | Wayland runtime mount, `/dev/dri`, `KODI_VIDEO_BACKEND=wayland`                        |
-| Display       | Usually yes | `compose.drm.yaml`           | `drm`                                      | GBM/DRM mode, `/dev/dri`, `/dev/input`, `/run/udev`, privileged compatibility settings |
+| Display       | Usually yes | `compose.drm.yaml`           | `drm`                                      | GBM/DRM mode, `/dev/dri`, `/dev/input`, `/run/udev`, wait for a display at startup |
 | Audio Runtime | Optional    | `compose.audio-runtime.yaml` | `pulseaudio` or `pipewire` outside Wayland | Mounts host runtime dir and exports `PULSE_SERVER` / `XDG_RUNTIME_DIR`                 |
 | Network       | Optional    | `compose.network-host.yaml`  | `host`                                     | Switches from bridge publishing to host networking                                     |
 
@@ -95,9 +95,27 @@ docker compose -f compose.yaml -f compose.wayland.yaml pull
 docker compose -f compose.yaml -f compose.wayland.yaml up -d
 ```
 
+### Direct HDMI on a Linux media box
+
+For a host without a desktop, start with DRM and ALSA. This example uses a Docker volume for the profile and exposes only the GPU and HDMI audio devices. Check the card and playback node numbers with `cat /proc/asound/pcm` and adjust both sound device paths below. Map the DRM directory so a kernel update can renumber the GPU.
+
+```bash
+docker run -d --name kodi --restart unless-stopped \
+  --security-opt no-new-privileges \
+  --device /dev/dri:/dev/dri:rw \
+  --device /dev/snd/controlC2:/dev/snd/controlC2:rw \
+  --device /dev/snd/pcmC2D3p:/dev/snd/pcmC2D3p:rw \
+  -e LOCAL_UID="$(id -u)" -e LOCAL_GID="$(id -g)" \
+  -e KODI_VIDEO_BACKEND=drm -e KODI_AUDIO_BACKEND=alsa -e KODI_DRM_WAIT=1 \
+  --mount type=volume,src=kodi-config,dst=/config \
+  ghcr.io/smallmain/kodi-docker:main
+```
+
+This example publishes no ports. For a keyboard or remote, map the corresponding input device and mount `/run/udev:/run/udev:ro`. For web control, publish the HTTP port on a trusted LAN address and enable Kodi’s web server with authentication. Bundled optional add-ons remain available under **Add-ons** without prompting on each first launch.
+
 ### DRM + PipeWire
 
-Combine `compose.drm.yaml` with `compose.audio-runtime.yaml` when you want DRM video output and PipeWire audio on the host runtime socket. `compose.drm.yaml` intentionally trades away isolation for compatibility. It mounts `/run/udev`, runs privileged, adds `SYS_ADMIN` and `SYS_RAWIO`, and disables seccomp filtering.
+For PipeWire, add the host runtime socket via `compose.audio-runtime.yaml`. Omit this layer for direct ALSA playback.
 
 ```bash
 cp .env.example .env
@@ -165,6 +183,7 @@ Use this table as the source of truth for `.env`. `Required` means you must set 
 | `WAYLAND_DISPLAY`          | Common Env | Conditional | `wayland-0`                     | Required for `compose.wayland.yaml` unless your compositor already uses the default name |
 | `HOST_XDG_RUNTIME_DIR`     | Common Env | Conditional | `/run/user/1000`                | Required for Wayland and for `compose.audio-runtime.yaml`                                |
 | `KODI_VIDEO_BACKEND`       | Common Env | Optional    | `x11`                           | `x11`, `wayland`, or `drm`; should match the display layer you selected                  |
+| `KODI_DRM_WAIT`            | Common Env | Optional    | `1` in DRM Compose, else `0`      | Wait for a connected display on a mapped card before launching Kodi. Use `0` to skip. |
 | `KODI_AUDIO_BACKEND`       | Common Env | Optional    | `alsa`                          | `alsa`, `pulseaudio`, or `pipewire`                                                      |
 | `KODI_HTTP_PORT`           | Common Env | Optional    | `8080`                          | Host-side published port for Kodi web server                                             |
 | `KODI_JSONRPC_PORT`        | Common Env | Optional    | `9090`                          | Host-side published TCP port used by remote-control clients                              |
@@ -219,7 +238,7 @@ docker run --rm \
 - If a local build is too slow for CI or testing, set `KODI_BUILD_BINARY_ADDONS=0` temporarily.
 - If X11 fails with authorization errors, confirm `xhost +local:docker` and verify `XAUTHORITY` points to your active Xauthority file.
 - If PulseAudio or PipeWire cannot connect, confirm `LOCAL_UID/GID` match the host user and `HOST_XDG_RUNTIME_DIR` points to the active runtime directory such as `/run/user/1000` or `/run/user/0`.
-- If DRM mode opens a black screen or no input, verify `/dev/dri`, `/dev/input`, and `/run/udev` are present and start Kodi from a local VT rather than an existing desktop session.
+- For a black screen, check `grep . /sys/class/drm/card*-*/status`, then `docker compose logs kodi`. A desktop compositor holding DRM master can block direct output. For local input, verify `/dev/input` and `/run/udev`.
 - If hardware rendering fails, try `KODI_RENDERER=software` first to isolate GPU driver issues from display backend issues.
 
 ## CI And Publishing

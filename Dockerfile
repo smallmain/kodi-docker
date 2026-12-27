@@ -37,6 +37,9 @@ RUN set -eux; \
       wireplumber \
       xauth; \
     apt-get build-dep -y kodi; \
+    if [[ "$(dpkg --print-architecture)" == amd64 ]]; then \
+      apt-get install -y --no-install-recommends intel-media-va-driver; \
+    fi; \
     apt-get install -y --no-install-recommends \
       libdisplay-info-dev \
       libgbm-dev \
@@ -63,6 +66,7 @@ RUN set -eux; \
     cmake -S /usr/src/kodi -B /usr/src/kodi-build \
       -DCMAKE_INSTALL_PREFIX=/usr/local \
       -DCORE_PLATFORM_NAME="x11 wayland gbm" \
+      -DADDONS_CONFIGURE_AT_STARTUP=OFF \
       -DAPP_RENDER_SYSTEM=gl; \
     cmake --build /usr/src/kodi-build --parallel "${jobs}"; \
     cmake --install /usr/src/kodi-build; \

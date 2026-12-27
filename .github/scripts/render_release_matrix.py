@@ -5,6 +5,7 @@ import argparse
 import json
 import re
 import sys
+import unicodedata
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -81,14 +82,17 @@ def load_release_map(path: Path) -> tuple[str, list[Release]]:
 
 
 def build_release_table(headers: tuple[str, str, str, str], rows: list[tuple[str, str, str, str]]) -> str:
-    table_lines = [
-        f"| {headers[0]} | {headers[1]} | {headers[2]} | {headers[3]} |",
-        "| --- | --- | --- | --- |",
-    ]
-    table_lines.extend(
-        f"| {tag} | {repo_release} | {kodi_version} | {published} |"
-        for tag, repo_release, kodi_version, published in rows
-    )
+    def width(value: str) -> int:
+        return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in value)
+
+    widths = [max(map(width, column)) for column in zip(headers, *rows)]
+
+    def line(values: tuple[str, ...]) -> str:
+        cells = [v + " " * (w - width(v)) for v, w in zip(values, widths)]
+        return "| " + " | ".join(cells) + " |"
+
+    table_lines = [line(headers), line(tuple("-" * w for w in widths))]
+    table_lines.extend(line(row) for row in rows)
     return "\n".join(table_lines)
 
 

@@ -8,7 +8,7 @@
 
 - 仅支持 Linux 宿主机。
 - macOS 和 Windows 不支持直接 HDMI 直通输出。
-- DRM/GBM 模式面向本地 seat 或 VT/TTY 场景，宿主机仍需提供 `/dev/dri/card*`。
+- DRM/GBM 需要宿主机提供可独占的 DRM 显示设备和已连接的显示器。可以通过 SSH 启动容器。
 - 自行构建会比较重，因为 Kodi 和二进制 add-on 默认都从源码编译。
 
 ## 特性
@@ -18,7 +18,7 @@
 - 默认启用官方二进制 add-on 全量构建
 - 单镜像，运行时可选显示后端：`x11`、`wayland`、`drm`
 - 运行时可选音频后端：`alsa`、`pulseaudio`、`pipewire`
-- DRM 覆盖层默认启用 `/run/udev`、高权限 capability 和放宽 seccomp
+- DRM 覆盖层使用 Docker 默认 seccomp 策略和 `no-new-privileges`。amd64 镜像内置 Intel iHD 驱动，支持 VA-API 硬解。
 - `bridge` 模式下默认开放常用远程控制端口，同时保持 Kodi 官方默认服务状态，也保留 `host` 网络覆盖文件
 - 支持通过 Mesa `llvmpipe` 回退到软件渲染
 
@@ -59,7 +59,7 @@
 | 基础层       | 是       | `compose.yaml`               | 固定一个                                   | 提供通用镜像、端口、`/config`、`/media`、`/dev/snd` 和基础环境变量        |
 | 显示层       | 通常需要 | `compose.x11.yaml`           | `x11`                                      | 提供 X11 socket、Xauthority 挂载、`/dev/dri` 和 `KODI_VIDEO_BACKEND=x11`  |
 | 显示层       | 通常需要 | `compose.wayland.yaml`       | `wayland`                                  | 提供 Wayland runtime 挂载、`/dev/dri` 和 `KODI_VIDEO_BACKEND=wayland`     |
-| 显示层       | 通常需要 | `compose.drm.yaml`           | `drm`                                      | 提供 GBM/DRM 模式、`/dev/dri`、`/dev/input`、`/run/udev` 和高兼容权限设置 |
+| 显示层       | 通常需要 | `compose.drm.yaml`           | `drm`                                      | 提供 GBM/DRM 模式、`/dev/dri`、`/dev/input`、`/run/udev` 和启动时等待显示器连接的选项 |
 | 音频运行时层 | 可选     | `compose.audio-runtime.yaml` | 非 Wayland 下的 `pulseaudio` 或 `pipewire` | 挂载宿主机 runtime 目录，并导出 `PULSE_SERVER` / `XDG_RUNTIME_DIR`        |
 | 网络层       | 可选     | `compose.network-host.yaml`  | `host`                                     | 从 bridge 端口映射切换到 host 网络                                        |
 
@@ -95,9 +95,27 @@ docker compose -f compose.yaml -f compose.wayland.yaml pull
 docker compose -f compose.yaml -f compose.wayland.yaml up -d
 ```
 
+### Linux 电视盒子直连 HDMI
+
+没有桌面环境时可以使用 DRM 和 ALSA。下例用 Docker 卷保存配置，仅传入显卡及 HDMI 音频设备。先运行 `cat /proc/asound/pcm`，按实际声卡和播放设备编号替换下面两个声音设备路径。映射整个 DRM 目录可以适应系统更新后显卡编号变化。
+
+```bash
+docker run -d --name kodi --restart unless-stopped \
+  --security-opt no-new-privileges \
+  --device /dev/dri:/dev/dri:rw \
+  --device /dev/snd/controlC2:/dev/snd/controlC2:rw \
+  --device /dev/snd/pcmC2D3p:/dev/snd/pcmC2D3p:rw \
+  -e LOCAL_UID="$(id -u)" -e LOCAL_GID="$(id -g)" \
+  -e KODI_VIDEO_BACKEND=drm -e KODI_AUDIO_BACKEND=alsa -e KODI_DRM_WAIT=1 \
+  --mount type=volume,src=kodi-config,dst=/config \
+  ghcr.io/smallmain/kodi-docker:main
+```
+
+本例未发布端口。使用键盘或遥控器时，传入对应的输入设备并只读挂载 `/run/udev:/run/udev:ro`。使用网页遥控时，将 HTTP 端口绑定到可信的局域网地址，在 Kodi 里设置密码并开启认证和网页服务。首次启动时跳过可选插件的逐项询问，后续可以从“插件”菜单按需启用。
+
 ### DRM + PipeWire
 
-当你要用 DRM 视频输出加 PipeWire 音频时，需要把 `compose.drm.yaml` 和 `compose.audio-runtime.yaml` 叠加起来。`compose.drm.yaml` 本身是偏“兼容优先”的模式：默认挂 `/run/udev`，启用 `privileged`、`SYS_ADMIN`、`SYS_RAWIO`，并放宽 seccomp。
+使用 PipeWire 时，通过 `compose.audio-runtime.yaml` 挂载宿主机音频服务的运行时目录。直接使用 ALSA 时可省略该层。
 
 ```bash
 cp .env.example .env
@@ -165,6 +183,7 @@ docker compose -f compose.yaml -f compose.x11.yaml up -d --build
 | `WAYLAND_DISPLAY`          | 通用环境变量 | 条件必填 | `wayland-0`                     | 使用 `compose.wayland.yaml` 时需要，除非 compositor 正好也是默认值 |
 | `HOST_XDG_RUNTIME_DIR`     | 通用环境变量 | 条件必填 | `/run/user/1000`                | Wayland 或 `compose.audio-runtime.yaml` 场景需要                   |
 | `KODI_VIDEO_BACKEND`       | 通用环境变量 | 可选     | `x11`                           | `x11`、`wayland`、`drm`，应与所选显示层一致                        |
+| `KODI_DRM_WAIT`            | 通用环境变量 | 可选     | DRM 覆盖层为 `1`，否则为 `0`       | 启动 Kodi 前等待映射的显卡检测到显示器，设为 `0` 跳过等待。         |
 | `KODI_AUDIO_BACKEND`       | 通用环境变量 | 可选     | `alsa`                          | `alsa`、`pulseaudio`、`pipewire`                                   |
 | `KODI_HTTP_PORT`           | 通用环境变量 | 可选     | `8080`                          | Kodi Web Server 的宿主机映射端口                                   |
 | `KODI_JSONRPC_PORT`        | 通用环境变量 | 可选     | `9090`                          | 远程控制客户端使用的 TCP 端口映射                                  |
@@ -219,7 +238,7 @@ docker run --rm \
 - 如果本地或 CI 的自行构建太慢，可以临时把 `KODI_BUILD_BINARY_ADDONS=0`。
 - 如果 X11 报权限或授权错误，先确认是否执行了 `xhost +local:docker`，并检查 `XAUTHORITY` 是否指向当前会话的 Xauthority 文件。
 - 如果 PulseAudio 或 PipeWire 无法连接，确认 `LOCAL_UID/GID` 与宿主机当前用户一致，并且 `HOST_XDG_RUNTIME_DIR` 指向正确的运行时目录，例如 `/run/user/1000` 或 `/run/user/0`。
-- 如果 DRM 模式黑屏或没有输入，检查 `/dev/dri`、`/dev/input`、`/run/udev` 是否存在，并尽量从本地 VT 启动，而不是在已有桌面会话中抢占同一个终端。
+- 黑屏时运行 `grep . /sys/class/drm/card*-*/status` 和 `docker compose logs kodi`。检查显示器是否连接、桌面合成器是否占用显卡。需要本地输入时，再检查 `/dev/input` 和 `/run/udev`。
 - 如果硬件渲染异常，先试 `KODI_RENDERER=software`，把 GPU 驱动问题和显示后端问题分开排查。
 
 ## CI 与发布
