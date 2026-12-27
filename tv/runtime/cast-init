@@ -1,0 +1,37 @@
+#!/usr/bin/python3 -s
+"""Start private discovery daemons, then use the base image's privilege drop."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+from tv_config import configure
+
+ENTRYPOINT = "/usr/local/bin/entrypoint.sh"
+
+
+def discovery():
+    config = Path("/etc/avahi/avahi-daemon.conf").read_text()
+    rendered = config.format(host=os.environ["TV_MDNS_HOST"], interface=os.environ["TV_INTERFACE"])
+    Path("/run/kodi-avahi.conf").write_text(rendered)
+    subprocess.run(["install", "-d", "/run/dbus"], check=True)
+    # Set permissions before giving up ownership under a reduced capability set.
+    Path("/run/avahi-daemon").mkdir(exist_ok=True)
+    subprocess.run(["chown", "avahi:avahi", "/run/avahi-daemon"], check=True)
+    subprocess.run(["dbus-uuidgen", "--ensure"], check=True)
+    subprocess.run(["dbus-daemon", "--system", "--fork", "--nopidfile"], check=True)
+    subprocess.run([
+        "gosu", "avahi", "avahi-daemon", "--file=/run/kodi-avahi.conf",
+        "--daemonize", "--no-chroot", "--no-drop-root", "--no-rlimits",
+    ], check=True)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 1:
+        try:
+            configure(os.environ)
+        except ValueError as error:
+            sys.exit(f"[tv] {error}")
+        if os.environ.get("TV_INTERFACE") and os.environ.get("KODI_DRY_RUN") != "1":
+            discovery()
+    os.execv(ENTRYPOINT, [ENTRYPOINT, *sys.argv[1:]])

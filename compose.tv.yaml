@@ -1,0 +1,40 @@
+# Standalone Linux DRM deployment. Supply --env-file tv/.env.
+services:
+  kodi-tv:
+    image: "${TV_IMAGE:-ghcr.io/smallmain/kodi-docker:tv}"
+    restart: unless-stopped
+    stop_grace_period: 30s
+    network_mode: host
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - "${TV_CONFIG:-tv-config}:/config"
+    devices:
+      - "${TV_DRI_DEVICE:-/dev/dri}:${TV_DRI_DEVICE:-/dev/dri}:rw"
+      - "${TV_SOUND_CONTROL:-/dev/snd/controlC0}:${TV_SOUND_CONTROL:-/dev/snd/controlC0}:rw"
+      - "${TV_SOUND_PCM:-/dev/snd/pcmC0D3p}:${TV_SOUND_PCM:-/dev/snd/pcmC0D3p}:rw"
+    environment:
+      TZ: "${TZ:-UTC}"
+      LOCAL_UID: "${LOCAL_UID:-1000}"
+      LOCAL_GID: "${LOCAL_GID:-1001}"
+      KODI_AUDIO_BACKEND: "${KODI_AUDIO_BACKEND:-alsa}"
+      KODI_RENDERER: "${KODI_RENDERER:-auto}"
+      KODI_EXTRA_ARGS: "${KODI_EXTRA_ARGS:-}"
+      TV_CONNECTOR: "${TV_CONNECTOR:-}"
+      TV_DRM_DRIVER: "${TV_DRM_DRIVER:-}"
+      TV_VIDEO_DECODER: "${TV_VIDEO_DECODER:-avdec_h264}"
+      TV_ALSA_CARD: "${TV_ALSA_CARD:-}"
+      TV_AUDIO_DEVICE: "${TV_AUDIO_DEVICE:-default}"
+      TV_AIRPLAY: "${TV_AIRPLAY:-0}"
+      TV_FRAME_STATS: "${TV_FRAME_STATS:-0}"
+      TV_INITIAL_VOLUME: "${TV_INITIAL_VOLUME:-30}"
+      TV_AIRPLAY_SYNC: "${TV_AIRPLAY_SYNC:-bounded}"
+      TV_NAME: "${TV_NAME:-Kodi TV}"
+      TV_AIRPLAY_PORT: "${TV_AIRPLAY_PORT:-7200}"
+      TV_INTERFACE: "${TV_INTERFACE:-}"
+      TV_MDNS_HOST: "${TV_MDNS_HOST:-kodi-tv}"
+      KODI_REMOTE_IP: "${KODI_REMOTE_IP:-}"
+      KODI_REMOTE_CIDR: "${KODI_REMOTE_CIDR:-}"
+
+volumes:
+  tv-config:

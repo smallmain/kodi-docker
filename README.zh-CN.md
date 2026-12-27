@@ -2,7 +2,7 @@
 
 # Kodi Docker
 
-在 Linux 上通过 Docker 运行 Kodi，并支持 HDMI 输出。镜像改为基于 Kodi 官方上游 release 源码构建，默认在构建时解析官方最新 tag，单镜像同时支持 X11、Wayland、DRM/GBM，默认编译官方二进制 add-on 集合，并默认开放常用远程控制端口，但不改动 Kodi 官方默认服务状态。
+在 Linux 上使用 Docker 运行 Kodi，支持 X11、Wayland 和 DRM/GBM。通用镜像（`latest`、`main`）包含官方二进制插件，支持 amd64 和 arm64。[电视版](#电视版直连-hdmi) 增加了 Kodi 与 UxPlay 之间的 HDMI 自动切换、服务发现和可选的局域网遥控转发。
 
 ## 适用范围
 
@@ -13,7 +13,7 @@
 
 ## 特性
 
-- 基于 Kodi 官方上游源码构建，默认跟随最新正式 release
+- 使用 Kodi 官方源码构建，发布版使用固定的稳定版本
 - 可通过 `.env` 和 Compose build args 控制 Kodi 版本
 - 默认启用官方二进制 add-on 全量构建
 - 单镜像，运行时可选显示后端：`x11`、`wayland`、`drm`
@@ -26,10 +26,11 @@
 
 - `Dockerfile`：基于 Ubuntu 24.04，解析官方 Kodi release tag 并从源码构建
 - [`docker/entrypoint.sh`](docker/entrypoint.sh)：运行时后端选择、执行文件解析与 UID/GID 映射
-- `compose*.yaml`：基础 Compose 文件与各类覆盖文件
+- [`Dockerfile.tv`](Dockerfile.tv) 和 [`tv/`](tv/) 在完整通用镜像上构建电视版
+- 通用镜像使用 `compose.yaml` 及其覆盖文件。电视版单独使用 [`compose.tv.yaml`](compose.tv.yaml)
 - `.github/workflows`：CI 与 GHCR 发布工作流
 
-## 快速开始
+## 通用镜像快速开始
 
 1. 复制 `.env.example` 为 `.env`。
 2. 默认使用 `IMAGE_NAME=ghcr.io/smallmain/kodi-docker`，除非你要切到自己发布的镜像仓库。
@@ -41,16 +42,67 @@
 
 ## 镜像标签与 Kodi 版本
 
-`main` 跟随 `main` 分支的直接构建，因此故意不放进这张表。`latest` 始终指向当前最新的编号 release。像 `1.0.0` 这样的编号表示仓库 release 版本，不是 Kodi 上游原生版本。
+`latest` 与 `main` 指向同一个通用镜像。`tv` 基于同次构建的通用镜像扩展，适合 HDMI 直连。编号标签对应仓库的发布版本。
 
-| 镜像标签 | 仓库 Release | Kodi 版本    | 发布时间   |
-| -------- | ------------ | ------------ | ---------- |
-| `latest` | `v1.0.0`     | `21.3-Omega` | 2026-03-09 |
-| `1.0.0`  | `v1.0.0`     | `21.3-Omega` | 2026-03-09 |
+| 镜像标签         | Git 引用 | Kodi 版本    | 发布时间   |
+| ---------------- | -------- | ------------ | ---------- |
+| `latest`, `main` | `main`   | `21.3-Omega` | 推送时     |
+| `tv`             | `main`   | `21.3-Omega` | 推送时     |
+| `1.0.0`          | `v1.0.0` | `21.3-Omega` | 2026-03-09 |
 
 <!-- END GENERATED RELEASE MATRIX -->
 
-## Compose 分层
+## 电视版直连 HDMI
+
+宿主机需要有可独占的 DRM 显示设备和 HDMI 音频输出。电视版会等待 HDMI 连接后启动 Kodi。开启投屏时，UxPlay 请求音频或视频输出后，管理进程会先停止局域网转发和 Kodi。音视频都释放设备后，Kodi 自动恢复。Estuary 的 Default 字体集使用 Kodi 自带的 `arial.ttf` 补齐中日韩文字，文件缺失时使用文泉驿微米黑。原字号、样式、Arial 字体集和图标保持不变。
+
+1. 复制 [`tv/env.example`](tv/env.example) 为 `tv/.env`。在宿主机运行 `cat /proc/asound/pcm` 和 `grep . /sys/class/drm/card*-HDMI-A-*/status` 确认设备。
+2. 按下表填写设备路径及非 root 用户和组编号。需要键盘时，只映射对应的 `/dev/input/eventN` 设备并只读挂载 `/run/udev:/run/udev:ro`。
+3. 单独使用电视版 Compose 文件启动。
+
+```bash
+docker compose --env-file tv/.env -f compose.tv.yaml config
+docker compose --env-file tv/.env -f compose.tv.yaml pull
+docker compose --env-file tv/.env -f compose.tv.yaml up -d
+docker compose --env-file tv/.env -f compose.tv.yaml logs -f kodi-tv
+```
+
+| 参数 | 用法 |
+| --- | --- |
+| `TV_IMAGE`、`TV_CONFIG` | 默认镜像为 `ghcr.io/smallmain/kodi-docker:tv`，使用空的命名卷 `tv-config` 挂载到 `/config`。复用资料时，将 `TV_CONFIG` 设为包含 `.kodi/` 的原目录路径。 |
+| `LOCAL_UID`、`LOCAL_GID`、`TZ` | 填写资料卷所有者的用户编号、组编号和时区。默认值为 `1000`、`1001` 和 `UTC`。入口脚本只会调整资料卷顶层目录的所有者。 |
+| `TV_DRI_DEVICE`、`TV_CONNECTOR` | 同路径映射 `/dev/dri` 或指定显卡。默认选择首个已连接的 HDMI 接口。可填写 `card0-HDMI-A-1` 指定要等待的接口和 UxPlay 的输出。 |
+| `TV_SOUND_CONTROL`、`TV_SOUND_PCM` | 映射一个 ALSA 控制节点和一个播放节点。示例使用 `controlC0` 和 `pcmC0D3p`。 |
+| `TV_ALSA_CARD`、`TV_AUDIO_DEVICE` | 可选 ALSA 声卡名或编号，以及 UxPlay 的 ALSA 输出。默认输出为 `default`，HDMI 可填 `hdmi:CARD=0,DEV=0`。Kodi 的输出在其音频设置中选择。 |
+| `TV_DRM_DRIVER`、`TV_VIDEO_DECODER` | UxPlay 的 KMS 驱动和 GStreamer H.264 解码器。默认自动选择驱动，使用 `avdec_h264` 软解。兼容的 Intel 平台映射渲染节点后可尝试 `i915` 和 `vah264dec`。 |
+| `KODI_RENDERER`、`KODI_AUDIO_BACKEND`、`KODI_EXTRA_ARGS` | Kodi 渲染器、音频后端和可选启动参数。示例使用 `auto` 和 `alsa`。 |
+| `TV_INTERFACE`、`TV_MDNS_HOST` | 填写一个局域网接口名后，在容器内启动 D-Bus 和 IPv4 Avahi。主机名默认 `kodi-tv`，省略域名后缀。 |
+| `TV_AIRPLAY`、`TV_NAME`、`TV_AIRPLAY_PORT` | 填写 `TV_INTERFACE` 并设置 `TV_AIRPLAY=1` 后接收投屏。默认关闭，播放名为 `Kodi TV`，起始端口为 `7200`。 |
+| `TV_INITIAL_VOLUME` | AirPlay 初始音量，取值为 0 到 100，默认 30。调整后记住最近一次音量，包括静音。该值保存在 `/config/.airplay/volume.db`，不影响 Kodi 播放音量。 |
+| `TV_AIRPLAY_SYNC` | 默认 `bounded` 用本地时钟对齐音画，忽略异常时间戳。低延迟场景可选 `off`。 |
+| `TV_FRAME_STATS` | 默认 0。设为 1 后，镜像时每隔约 5 秒打印输入、解码、显示和排队数量。 |
+| `KODI_REMOTE_IP`、`KODI_REMOTE_CIDR` | 两项留空关闭转发。开启时同时填写宿主机已有的 IPv4 地址及其可信私有网段，例如 `192.168.50.20` 和 `192.168.50.0/24`。 |
+
+在 Apple 设备的控制中心，选择「屏幕镜像」投送画面和声音。音量卡片只切换声音输出，电视会显示 AirPlay 音频提示。受内容保护的视频可能不允许镜像。
+
+镜像提供 [76 个可选插件](tv/build/tv-addons.txt)，含 FFmpeg Direct 和 OpenMPT。允许空资料卷启动。复用原资料前先备份并停止原播放器。保留已有服务、未知来源及插件设置。UxPlay 生成的接收端身份保存在 `/config/.airplay`。示例只挂载资料卷和指定设备，启用 `no-new-privileges`，两个播放器都以映射后的普通用户运行。
+
+复用已有的 Docker 命名卷时，保持 `TV_CONFIG=tv-config`，将部署用的 `compose.tv.yaml` 顶层 `volumes` 段替换为下方配置，并把 `kodi-config` 改为实际卷名。
+
+```yaml
+volumes:
+  tv-config:
+    external: true
+    name: kodi-config
+```
+
+### 电视版网络访问
+
+示例使用 host 网络，启动前请检查已有资料卷中开启的服务。建议在宿主机防火墙中只向可信局域网设备放行 mDNS 的 UDP 5353，以及 UxPlay 连续三个 TCP 和 UDP 端口（默认 7200–7202）。`TV_INTERFACE` 控制 mDNS 广播接口。UxPlay 默认免 PIN 接入。投屏开启时，UxPlay 使用标准 Apple 服务类型，Kodi 原有的接收服务分别使用 `_kodi-airplay._tcp` 和 `_kodi-raop._tcp`。
+
+可选转发器只在 `KODI_REMOTE_IP` 监听 TCP 8080（HTTP）、TCP 9090（JSON-RPC）和 UDP 9777（EventServer），按 `KODI_REMOTE_CIDR` 过滤来源。转发器会通过 Linux 的 `/proc` 核对监听套接字是否属于 Kodi，无法确认时跳过转发。请在宿主机上为 Kodi 预留这些端口。过滤仅适用于转发器。保持 Kodi 的“允许来自其他系统的应用程序远程控制”关闭，按需在 Kodi 里启用本机服务。使用 HTTP 时请设置强密码并启用认证。电视版将 Kodi 的 HTTP 监听限制在回环地址。
+
+## 通用镜像 Compose 分层
 
 当前部署模型是 `compose.yaml` 加上若干覆盖文件。实际使用时，通常是固定带上基础层，再选一个显示层，按需叠加音频运行时层和网络层。
 
@@ -153,7 +205,14 @@ docker compose \
 
 ## 自行构建
 
-上面的章节默认都是在部署 GHCR 预构建镜像。只有你明确要自己编译 Kodi 时，才使用这一节。
+通过 BuildKit 构建电视版时，使用包含完整插件且 Kodi 版本匹配的通用镜像。构建过程会获取指定提交的 UxPlay 和插件源码，以及 Ubuntu 的库源码。
+
+```bash
+docker buildx build --load -f Dockerfile.tv -t kodi-local:tv \
+  --build-arg KODI_BASE=ghcr.io/smallmain/kodi-docker:latest .
+```
+
+在本地编译通用版时，可在 `.env` 设置 `KODI_VERSION=21.3-Omega` 以匹配发布的稳定版本。本地构建参数 `latest` 跟随 Kodi 官方发布源。
 
 ```bash
 docker compose build
@@ -214,7 +273,7 @@ Kodi 本身对新建 profile 仍保持官方默认服务状态。这里预开放
 - `LIBGL_ALWAYS_SOFTWARE=1`
 - `GALLIUM_DRIVER=llvmpipe`
 
-这不会移除显示输出和音频输出对宿主机后端的依赖，只是把容器内的 Mesa 渲染改为软件模式。
+Mesa 在容器内使用软件渲染。所选显示和音频后端仍需宿主机提供设备或套接字。
 
 ## docker run 示例
 
@@ -243,12 +302,10 @@ docker run --rm \
 
 ## CI 与发布
 
-- PR 和推送到 `main` 时会执行 shell、Dockerfile、Compose 和镜像 smoke build 校验。
-- CI 的 smoke build 会关闭二进制 add-on 编译，避免验证耗时过长。
-- 每天会有一个自动化流程检查 Kodi 上游 release；一旦发现新的正式版，就会创建新的仓库编号 release，并同步刷新双语 README 中生成的版本对照表。
-- 推送到 `main` 会发布 `ghcr.io/<owner>/kodi-docker:main`。
-- 推送符合 `v*` 的 tag 会按照 `.github/kodi-release-map.json` 中记录的精确 Kodi 版本重建 `ghcr.io/<owner>/kodi-docker:X.Y.Z`。
-- `latest` 始终跟随版本对照表中标记为当前最新的编号 release。
+- 本地可离线运行 `python3 -B -m unittest discover -s tests -v` 和 `python3 -B .github/scripts/render_release_matrix.py --check`。CI 还会检查 shell 脚本、两个 Dockerfile 和 Compose。PR 会使用缓存构建关闭二进制插件编译的 amd64 测试镜像。
+- 推送到 `main` 时，按[版本映射](.github/kodi-release-map.json)中的 `stable_kodi_version` 在每个原生架构上各编译一次 Kodi。完整的 amd64 镜像通过启动检查后，发布通用版双架构标签 `main` 和 `latest`。
+- 电视版使用同次构建中匹配架构的通用镜像 digest。`tv` 要求 amd64 成功，arm64 完整构建成功后也一同发布。可用 `docker buildx imagetools inspect ghcr.io/smallmain/kodi-docker:tv` 查看实际平台。
+- 每日任务检查 Kodi 上游版本，更新编号发布记录和中英文 README。自动发布和 `v*` 标签构建只写入对应的 `X.Y.Z` 镜像标签。
 
 ## 参考来源
 
@@ -258,4 +315,4 @@ docker run --rm \
 
 ## 许可证
 
-MIT，详见 [LICENSE](LICENSE)。
+仓库脚本使用 [MIT 许可证](LICENSE)。Kodi、[UxPlay](https://github.com/FDH2/UxPlay)、插件和其他随附软件保留各自的许可证。

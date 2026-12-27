@@ -22,7 +22,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       git_tag: ${{ steps.release-metadata.outputs.git_tag }}
-      is_latest_release: ${{ steps.release-metadata.outputs.is_latest_release }}
       kodi_version: ${{ steps.release-metadata.outputs.kodi_version }}
       release_version: ${{ steps.release-metadata.outputs.release_version }}
 
@@ -36,7 +35,6 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           release_version="${RELEASE_TAG#v}"
-          latest_release="$(jq -r '.latest_release' .github/kodi-release-map.json)"
           kodi_version="$(jq -r --arg git_tag "$RELEASE_TAG" '.releases[] | select(.git_tag == $git_tag) | .kodi_version' .github/kodi-release-map.json)"
 
           if [[ -z "$kodi_version" || "$kodi_version" == "null" ]]; then
@@ -47,12 +45,6 @@ jobs:
           echo "git_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
           echo "kodi_version=${kodi_version}" >> "$GITHUB_OUTPUT"
           echo "release_version=${release_version}" >> "$GITHUB_OUTPUT"
-
-          if [[ "$latest_release" == "$release_version" ]]; then
-            echo "is_latest_release=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "is_latest_release=false" >> "$GITHUB_OUTPUT"
-          fi
 
   build:
     needs: resolve-release-metadata
@@ -84,9 +76,9 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.IMAGE_NAME }}
+          flavor: latest=false
           tags: |
             type=raw,value=${{ needs.resolve-release-metadata.outputs.release_version }}
-            type=raw,value=latest,enable=${{ needs.resolve-release-metadata.outputs.is_latest_release == 'true' }}
 
       - name: Login to GHCR
         uses: docker/login-action@v3
@@ -108,8 +100,11 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           tags: ${{ env.IMAGE_NAME }}
           outputs: type=image,push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=${{ env.CACHE_SCOPE }}-${{ env.PLATFORM_PAIR }}
-          cache-to: type=gha,mode=max,scope=${{ env.CACHE_SCOPE }}-${{ env.PLATFORM_PAIR }}
+          cache-from: |
+            type=gha,scope=${{ env.CACHE_SCOPE }}-${{ env.PLATFORM_PAIR }}
+            type=registry,ref=${{ env.IMAGE_NAME }}:latest
+            type=registry,ref=${{ env.IMAGE_NAME }}:${{ needs.resolve-release-metadata.outputs.release_version }}
+          cache-to: type=inline
 
       - name: Export digest
         run: |
@@ -154,9 +149,9 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.IMAGE_NAME }}
+          flavor: latest=false
           tags: |
             type=raw,value=${{ needs.resolve-release-metadata.outputs.release_version }}
-            type=raw,value=latest,enable=${{ needs.resolve-release-metadata.outputs.is_latest_release == 'true' }}
 
       - name: Create manifest list and push
         working-directory: ${{ runner.temp }}/digests

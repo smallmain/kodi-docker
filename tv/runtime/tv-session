@@ -1,0 +1,233 @@
+#!/usr/bin/python3 -s
+"""Give Kodi and UxPlay exclusive use of HDMI, including audio-only sessions."""
+import os
+from pathlib import Path
+import secrets
+import selectors
+import signal
+import socket
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+from xml.sax.saxutils import escape
+
+from tv_config import remote_settings
+
+
+def note(*args):
+    print("[tv]", *args, flush=True)
+
+
+def connected_output():
+    selected = os.environ.get("TV_CONNECTOR")
+    for path in sorted(Path("/sys/class/drm").glob("card*-HDMI-A-*")):
+        if selected and path.name != selected:
+            continue
+        if not (Path("/dev/dri") / path.name.split("-")[0]).is_char_device():
+            continue
+        try:
+            if (path / "status").read_text().strip() == "connected":
+                return (path / "connector_id").read_text().strip()
+        except OSError:
+            continue  # The connector may disappear while reading sysfs.
+    return None
+
+
+def device_id():
+    directory = Path("/config/.airplay")
+    directory.mkdir(mode=0o700, exist_ok=True)
+    path = directory / "device-id"
+    if not path.exists():
+        with path.open("x") as out:
+            out.write("02:" + secrets.token_bytes(5).hex(":"))
+    return path.read_text().strip()
+
+
+def receiver_command(output):
+    driver = os.environ.get("TV_DRM_DRIVER")
+    sink = "kmssink" + (f" driver-name={driver}" if driver else "")
+    return [
+        "/usr/local/bin/uxplay", "-n", os.environ["TV_NAME"], "-nh",
+        "-m", device_id(), "-p", os.environ["TV_AIRPLAY_PORT"],
+        "-key", "/config/.airplay/receiver.pem",
+        "-s", "1920x1080@60", "-nofreeze", "-reset", "18", "-srgb", "no",
+        "-vd", os.environ["TV_VIDEO_DECODER"],
+        "-vol", str(int(os.environ["TV_INITIAL_VOLUME"]) / 100),
+        *(["-vsync", "no"] if os.environ["TV_AIRPLAY_SYNC"] == "off" else ["-vsync"]),
+        "-vc", "videoconvert ! videoscale add-borders=true ! "
+               "video/x-raw,width=1920,height=1080,pixel-aspect-ratio=1/1,format=NV12 ! "
+               "identity name=tv_decoded signal-handoffs=false ! queue name=tv_pending leaky=downstream max-size-buffers=30 max-size-bytes=0 max-size-time=550000000",
+        "-vs", f"{sink} connector-id={output} force-modesetting=true restore-crtc=true qos=false max-lateness=-1",
+        "-as", "audio/x-raw,format=S16LE,channels=2,rate=48000 ! "
+               "alsasink buffer-time=80000 latency-time=10000 device=" + os.environ["TV_AUDIO_DEVICE"],
+    ]
+
+
+def start_receiver(output, selector):
+    env = os.environ.copy()
+    env["TV_VOLUME_FILE"] = "/config/.airplay/volume.db"
+    peers = []
+    for kind in ("AUDIO", "VIDEO"):
+        local, remote = socket.socketpair()
+        selector.register(local, selectors.EVENT_READ, kind)
+        peers.append(remote)
+        env[f"TV_{kind}_FD"] = str(remote.fileno())
+    try:
+        return subprocess.Popen(receiver_command(output), env=env, pass_fds=[s.fileno() for s in peers])
+    finally:
+        for peer in peers:
+            peer.close()
+
+
+def audio_screen():
+    chinese = False
+    try:
+        settings = ET.parse("/config/.kodi/userdata/guisettings.xml")
+        chinese = settings.findtext('./setting[@id="locale.language"]') == "resource.language.zh_cn"
+    except (OSError, ET.ParseError):
+        pass
+    title = "AirPlay 音频" if chinese else "AirPlay Audio"
+    hint = ("如需投送画面，请在控制中心选择「屏幕镜像」" if chinese else
+            "To share video, choose Screen Mirroring in Control Center.")
+    template = Path("/usr/local/share/kodi-tv/audio-screen.svg").read_text()
+    return (template.replace("{{title}}", title).replace("{{hint}}", hint)
+            .replace("{{receiver}}", escape(os.environ["TV_NAME"]))).encode()
+
+
+def show_audio_screen(output):
+    # One static frame per second on the same HDMI connector. No client
+    # metadata or network requests are needed to render this screen.
+    driver = os.environ.get("TV_DRM_DRIVER")
+    cmd = ["gst-launch-1.0", "-q", "fdsrc", "fd=0", "!", "image/svg+xml,width=1920,height=1080,framerate=0/1", "!", "rsvgdec",
+           "!", "imagefreeze", "is-live=true", "!", "video/x-raw,framerate=1/1", "!",
+           "videoconvert", "!", "video/x-raw,format=NV12", "!", "kmssink",
+           "connector-id=" + output, "force-modesetting=true", "restore-crtc=true", "sync=false"]
+    if driver:
+        cmd.append("driver-name=" + driver)
+    payload = audio_screen()
+    child = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+    try:
+        with child.stdin:
+            child.stdin.write(payload)
+    except BrokenPipeError:
+        pass
+    return child
+
+
+def stop(process):
+    if process is not None and process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=7)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+def main():
+    if os.geteuid() == 0:
+        sys.exit("[tv] Run tv-session through the image entrypoint as a non-root user")
+    airplay = os.environ["TV_AIRPLAY"] == "1"
+    forwarding = remote_settings(os.environ)
+    quitting = False
+
+    def shutdown(signum, frame):
+        nonlocal quitting
+        quitting = True
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, shutdown)
+    selector = selectors.DefaultSelector()
+    player = receiver = remote_server = audio_display = None
+    screen_at = 0
+    next_player = next_receiver = next_remote = 0
+    active = set()
+    os.umask(0o077)
+    note("Waiting for", os.environ.get("TV_CONNECTOR") or "a connected HDMI output")
+    try:
+        while not quitting:
+            now = time.monotonic()
+            if receiver is not None and receiver.poll() is not None:
+                note("AirPlay receiver exited with status", receiver.returncode)
+                for key in list(selector.get_map().values()):
+                    selector.unregister(key.fileobj)
+                    key.fileobj.close()
+                receiver = None
+                active.clear()
+                next_receiver = now + 6
+                next_player = now + 0.5
+            if player is not None and player.poll() is not None:
+                note("Kodi exited with status", player.returncode)
+                player = None
+                next_player = now + 2
+            if remote_server is not None and remote_server.poll() is not None:
+                note("LAN remote exited with status", remote_server.returncode)
+                remote_server = None
+                next_remote = now + 5
+            if player is None and remote_server is not None:
+                stop(remote_server)
+                remote_server = None
+
+            if audio_display is not None and active != {"AUDIO"}:
+                stop(audio_display)
+                audio_display = None
+            if active == {"AUDIO"} and audio_display is None and now >= screen_at:
+                output = connected_output()
+                if output:
+                    audio_display = show_audio_screen(output)
+
+            need_receiver = airplay and receiver is None and now >= next_receiver
+            need_player = not active and player is None and now >= next_player
+            if need_receiver or need_player:
+                output = connected_output()
+                if output and need_receiver:
+                    receiver = start_receiver(output, selector)
+                    note("AirPlay receiver started")
+                if output and need_player:
+                    player = subprocess.Popen(
+                        ["/usr/local/lib/kodi/kodi.bin", "--windowing=gbm", "--standalone", *sys.argv[1:]],
+                        env={**os.environ, "LD_LIBRARY_PATH": "/opt/kodi-discovery"},
+                    )
+                    note("Kodi started")
+            if forwarding and player is not None and remote_server is None and now >= next_remote:
+                remote_server = subprocess.Popen(["/usr/local/bin/lan-remote", str(player.pid)])
+
+            # Each renderer waits for an acknowledgement before opening its sink.
+            # Kodi may resume only after *both* renderers have released HDMI.
+            for key, _ in selector.select(0.25):
+                sock = key.fileobj
+                try:
+                    request = sock.recv(1)
+                    if request == b"+":
+                        if key.data == "VIDEO":
+                            stop(audio_display)
+                            audio_display = None
+                        active.add(key.data)
+                        note("AirPlay requested", key.data)
+                        stop(remote_server)
+                        remote_server = None
+                        stop(player)
+                        player = None
+                        sock.sendall(b"+")
+                        screen_at = time.monotonic() + 1.5
+                    elif request == b"-":
+                        active.discard(key.data)
+                        screen_at = now + 1.5
+                        next_player = now + 0.8
+                    else:
+                        selector.unregister(sock)
+                        sock.close()
+                except ConnectionError:
+                    selector.unregister(sock)
+                    sock.close()
+    finally:
+        stop(audio_display)
+        stop(remote_server)
+        stop(receiver)
+        stop(player)
+        selector.close()
+
+
+if __name__ == "__main__":
+    main()

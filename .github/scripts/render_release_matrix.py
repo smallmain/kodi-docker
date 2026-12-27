@@ -78,7 +78,7 @@ def load_release_map(path: Path) -> tuple[str, list[Release]]:
         )
 
     releases.sort(key=lambda release: release.sort_key, reverse=True)
-    return latest_release, releases
+    return data["stable_kodi_version"], releases
 
 
 def build_release_table(headers: tuple[str, str, str, str], rows: list[tuple[str, str, str, str]]) -> str:
@@ -96,16 +96,10 @@ def build_release_table(headers: tuple[str, str, str, str], rows: list[tuple[str
     return "\n".join(table_lines)
 
 
-def render_english_section(latest_release: str, releases: list[Release]) -> str:
-    by_version = {release.release_version: release for release in releases}
-    latest = by_version[latest_release]
+def release_rows(stable: str, releases: list[Release], on_push: str) -> list[tuple[str, str, str, str]]:
     rows = [
-        (
-            "`latest`",
-            f"`{latest.git_tag}`",
-            f"`{latest.kodi_version}`",
-            latest.published_date,
-        )
+        ("`latest`, `main`", "`main`", f"`{stable}`", on_push),
+        ("`tv`", "`main`", f"`{stable}`", on_push),
     ]
     rows.extend(
         (
@@ -116,47 +110,31 @@ def render_english_section(latest_release: str, releases: list[Release]) -> str:
         )
         for release in releases
     )
+    return rows
 
+
+def render_english_section(stable: str, releases: list[Release]) -> str:
     return "\n\n".join(
         [
             "## Image Tags And Kodi Versions",
-            "`main` tracks direct builds from the `main` branch and is intentionally excluded from this table. `latest` always points to the newest numbered repository release. Numbered image tags such as `1.0.0` are repository release versions, not upstream Kodi versions.",
+            "`latest` and `main` share the general image. `tv` extends the same build for direct HDMI playback. "
+            "Numbered tags identify repository releases.",
             build_release_table(
-                ("Image tag", "Repository release", "Kodi version", "Published"),
-                rows,
+                ("Image tag", "Git ref", "Kodi version", "Published"),
+                release_rows(stable, releases, "On push"),
             ),
         ]
     )
 
 
-def render_chinese_section(latest_release: str, releases: list[Release]) -> str:
-    by_version = {release.release_version: release for release in releases}
-    latest = by_version[latest_release]
-    rows = [
-        (
-            "`latest`",
-            f"`{latest.git_tag}`",
-            f"`{latest.kodi_version}`",
-            latest.published_date,
-        )
-    ]
-    rows.extend(
-        (
-            f"`{release.release_version}`",
-            f"`{release.git_tag}`",
-            f"`{release.kodi_version}`",
-            release.published_date,
-        )
-        for release in releases
-    )
-
+def render_chinese_section(stable: str, releases: list[Release]) -> str:
     return "\n\n".join(
         [
             "## 镜像标签与 Kodi 版本",
-            "`main` 跟随 `main` 分支的直接构建，因此故意不放进这张表。`latest` 始终指向当前最新的编号 release。像 `1.0.0` 这样的编号表示仓库 release 版本，不是 Kodi 上游原生版本。",
+            "`latest` 与 `main` 指向同一个通用镜像。`tv` 基于同次构建的通用镜像扩展，适合 HDMI 直连。编号标签对应仓库的发布版本。",
             build_release_table(
-                ("镜像标签", "仓库 Release", "Kodi 版本", "发布时间"),
-                rows,
+                ("镜像标签", "Git 引用", "Kodi 版本", "发布时间"),
+                release_rows(stable, releases, "推送时"),
             ),
         ]
     )
@@ -203,10 +181,10 @@ def main() -> int:
     readme_en = repo_root / "README.md"
     readme_zh = repo_root / "README.zh-CN.md"
 
-    latest_release, releases = load_release_map(release_map)
+    stable, releases = load_release_map(release_map)
     rendered_sections = {
-        readme_en: render_english_section(latest_release, releases),
-        readme_zh: render_chinese_section(latest_release, releases),
+        readme_en: render_english_section(stable, releases),
+        readme_zh: render_chinese_section(stable, releases),
     }
 
     if args.check:

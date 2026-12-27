@@ -1,0 +1,7 @@
+#!/bin/sh
+set -eu
+cd /opt/libmicrohttpd
+python3 /tmp/web-loopback.py
+./configure --disable-static --disable-doc --disable-examples --disable-tools --disable-curl --enable-https
+make -j2 -C src
+cp -L src/microhttpd/.libs/libmicrohttpd.so.12 /tmp/libmicrohttpd.so.12

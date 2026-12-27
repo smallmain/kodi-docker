@@ -2,9 +2,11 @@ name: CI
 
 on:
   pull_request:
-  push:
-    branches:
-      - main
+  workflow_call:
+    outputs:
+      version:
+        description: Stable Kodi ref for main and TV
+        value: ${{ jobs.lint-and-build.outputs.version }}
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -16,21 +18,27 @@ permissions:
 jobs:
   lint-and-build:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.kodi-version.outputs.version }}
 
     steps:
       - name: Checkout
         uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Verify generated release matrix
         run: |
           python3 .github/scripts/render_release_matrix.py --check
 
-      - name: Resolve Kodi version
+      - name: Read the stable Kodi pin
         id: kodi-version
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          echo "version=$(gh api repos/xbmc/xbmc/releases/latest --jq .tag_name)" >> "$GITHUB_OUTPUT"
+          version="$(jq -er .stable_kodi_version .github/kodi-release-map.json)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Test TV settings, ports and build inputs
+        run: python3 -B -m unittest discover -s tests -v
 
       - name: Prepare placeholders
         run: |
@@ -43,13 +51,14 @@ jobs:
             --volume "${PWD}:/workspace" \
             --workdir /workspace \
             koalaman/shellcheck:stable \
-            docker/entrypoint.sh
+            docker/entrypoint.sh tv/build/configure-client tv/build/compile-web tests/smoke.sh
 
       - name: Run hadolint
         run: |
           docker run --rm -i \
             ghcr.io/hadolint/hadolint:latest \
             < Dockerfile
+          docker run --rm -i ghcr.io/hadolint/hadolint:latest < Dockerfile.tv
 
       - name: Validate compose combinations
         env:
@@ -65,14 +74,15 @@ jobs:
           docker compose -f compose.yaml -f compose.drm.yaml config >/dev/null
           docker compose -f compose.yaml -f compose.x11.yaml -f compose.network-host.yaml config >/dev/null
           docker compose -f compose.yaml -f compose.x11.yaml -f compose.audio-runtime.yaml config >/dev/null
+          docker compose --env-file tv/env.example -f compose.tv.yaml config >/dev/null
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
+      # On main the publisher runs the same checks on its full amd64 digest.
       - name: Set up Docker Buildx
+        if: github.event_name == 'pull_request'
         uses: docker/setup-buildx-action@v3
 
       - name: Build amd64 smoke image
+        if: github.event_name == 'pull_request'
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -83,63 +93,9 @@ jobs:
             KODI_VERSION=${{ steps.kodi-version.outputs.version }}
             KODI_BUILD_BINARY_ADDONS=0
           tags: kodi-docker:ci
+          cache-from: type=gha,scope=kodi-smoke-linux-amd64
+          cache-to: type=gha,mode=max,scope=kodi-smoke-linux-amd64,ignore-error=true
 
-      - name: Check the DRM launcher on first start and restart
-        run: |
-          docker run --rm --network none \
-            --security-opt no-new-privileges \
-            -e KODI_VIDEO_BACKEND=drm -e KODI_DRM_WAIT=1 \
-            -e LOCAL_UID=1000 -e LOCAL_GID=1001 -e KODI_DRY_RUN=1 \
-            kodi-docker:ci bash -eo pipefail -c '
-              for start in 1 2; do
-                entrypoint.sh | grep -Fx "[entrypoint] command: /usr/local/lib/kodi/kodi.bin --windowing=gbm --standalone --audio-backend=alsa"
-              done
-              test "$(gosu kodi id -G)" = 1001
-              test "$(stat -c %u:%g /config)" = 1000:1001
-              test "$(stat -c %u:%g /media)" = 0:0
-              kodi --help | grep -F "gbm"
-              dpkg-query -W intel-media-va-driver
-            '
-
-      - name: Dry-run matrix
-        run: |
-          docker run --rm \
-            -e DISPLAY=:0 \
-            -e LOCAL_UID=1000 \
-            -e LOCAL_GID=1001 \
-            -e KODI_DRY_RUN=1 \
-            kodi-docker:ci
-
-          docker run --rm \
-            -e DISPLAY=:0 \
-            -e LOCAL_UID=1000 \
-            -e LOCAL_GID=1001 \
-            -e KODI_AUDIO_BACKEND=pulseaudio \
-            -e KODI_RENDERER=software \
-            -e KODI_DRY_RUN=1 \
-            kodi-docker:ci
-
-          docker run --rm \
-            -e KODI_VIDEO_BACKEND=wayland \
-            -e WAYLAND_DISPLAY=wayland-0 \
-            -e LOCAL_UID=1000 \
-            -e LOCAL_GID=1001 \
-            -e KODI_AUDIO_BACKEND=pipewire \
-            -e KODI_DRY_RUN=1 \
-            kodi-docker:ci
-
-          docker run --rm \
-            -e KODI_VIDEO_BACKEND=drm \
-            -e LOCAL_UID=1000 \
-            -e LOCAL_GID=1001 \
-            -e KODI_DRY_RUN=1 \
-            kodi-docker:ci
-
-          docker run --rm \
-            -e KODI_VIDEO_BACKEND=drm \
-            -e KODI_AUDIO_BACKEND=pipewire \
-            -e KODI_RENDERER=software \
-            -e LOCAL_UID=1000 \
-            -e LOCAL_GID=1001 \
-            -e KODI_DRY_RUN=1 \
-            kodi-docker:ci
+      - name: Check the DRM launcher, restart and backend matrix
+        if: github.event_name == 'pull_request'
+        run: bash tests/smoke.sh kodi-docker:ci

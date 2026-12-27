@@ -2,18 +2,17 @@
 
 # Kodi Docker
 
-Run Kodi in Docker with Linux HDMI output. The image is built from the official upstream Kodi release source, defaults to the latest official tag at build time, ships X11, Wayland, and DRM/GBM in one image, builds the official binary add-on tree by default, and publishes the common remote-control ports without changing Kodi's official service defaults.
+Run Kodi on Linux with X11, Wayland or DRM/GBM. The general image (`latest`, `main`) includes the official binary add-ons for amd64 and arm64. The [TV image](#tv-over-hdmi) adds HDMI handoff between Kodi and UxPlay, local discovery and optional LAN controls.
 
 ## Scope
 
-- Linux hosts only.
-- macOS and Windows are not supported for direct HDMI output.
+- Direct HDMI output requires a Linux host.
 - DRM/GBM needs a Linux GPU with a free DRM display and a connected monitor. You can start the container over SSH.
 - Local builds are intentionally heavy because Kodi and its binary add-ons are compiled from source.
 
 ## Features
 
-- Official upstream Kodi source build, defaulting to the latest release tag at build time
+- Official Kodi source builds with a stable pin for published images
 - Build-time version control through `.env` and Compose build args
 - Full-feature image with official binary add-ons enabled by default
 - Single image, runtime-selectable display backend: `x11`, `wayland`, `drm`
@@ -26,10 +25,11 @@ Run Kodi in Docker with Linux HDMI output. The image is built from the official 
 
 - `Dockerfile`: Ubuntu 24.04 image that resolves an official Kodi release tag and builds Kodi from source
 - [`docker/entrypoint.sh`](docker/entrypoint.sh): runtime backend selection, executable resolution, and user mapping
-- `compose*.yaml`: Compose base file and override files
+- [`Dockerfile.tv`](Dockerfile.tv) and [`tv/`](tv/) extend a complete Kodi image
+- `compose.yaml` and its overrides deploy the general image. [`compose.tv.yaml`](compose.tv.yaml) is standalone
 - `.github/workflows`: CI and GHCR publishing
 
-## Quick Start
+## General Image Quick Start
 
 1. Copy `.env.example` to `.env`.
 2. Keep `IMAGE_NAME=ghcr.io/smallmain/kodi-docker` unless you publish a fork under a different registry path.
@@ -41,16 +41,67 @@ Run Kodi in Docker with Linux HDMI output. The image is built from the official 
 
 ## Image Tags And Kodi Versions
 
-`main` tracks direct builds from the `main` branch and is intentionally excluded from this table. `latest` always points to the newest numbered repository release. Numbered image tags such as `1.0.0` are repository release versions, not upstream Kodi versions.
+`latest` and `main` share the general image. `tv` extends the same build for direct HDMI playback. Numbered tags identify repository releases.
 
-| Image tag | Repository release | Kodi version | Published  |
-| --------- | ------------------ | ------------ | ---------- |
-| `latest`  | `v1.0.0`           | `21.3-Omega` | 2026-03-09 |
-| `1.0.0`   | `v1.0.0`           | `21.3-Omega` | 2026-03-09 |
+| Image tag        | Git ref  | Kodi version | Published  |
+| ---------------- | -------- | ------------ | ---------- |
+| `latest`, `main` | `main`   | `21.3-Omega` | On push    |
+| `tv`             | `main`   | `21.3-Omega` | On push    |
+| `1.0.0`          | `v1.0.0` | `21.3-Omega` | 2026-03-09 |
 
 <!-- END GENERATED RELEASE MATRIX -->
 
-## Compose Layers
+## TV over HDMI
+
+Use a Linux host with a free DRM display and HDMI audio. The TV session waits for a connected HDMI output, starts Kodi and can receive AirPlay. When UxPlay requests audio or video, the supervisor stops the LAN forwarder and Kodi. It restarts Kodi once both streams release the output. Estuary's Default text styles use Kodi's `arial.ttf` for CJK glyphs, with WenQuanYi Micro Hei as a fallback if the file is missing. The Arial set and icon fonts are preserved.
+
+1. Copy [`tv/env.example`](tv/env.example) to `tv/.env`. Check `cat /proc/asound/pcm` and `grep . /sys/class/drm/card*-HDMI-A-*/status` on the host.
+2. Match the devices and non-root IDs below. For keyboard input, add only the relevant `/dev/input/eventN` device and a read-only `/run/udev:/run/udev:ro` mount.
+3. Start with the standalone file.
+
+```bash
+docker compose --env-file tv/.env -f compose.tv.yaml config
+docker compose --env-file tv/.env -f compose.tv.yaml pull
+docker compose --env-file tv/.env -f compose.tv.yaml up -d
+docker compose --env-file tv/.env -f compose.tv.yaml logs -f kodi-tv
+```
+
+| Setting | Use |
+| --- | --- |
+| `TV_IMAGE`, `TV_CONFIG` | Defaults to `ghcr.io/smallmain/kodi-docker:tv` and an empty named volume `tv-config` mounted at `/config`. Set `TV_CONFIG` to an existing profile directory containing `.kodi/` to reuse it. |
+| `LOCAL_UID`, `LOCAL_GID`, `TZ` | Use the profile owner's IDs and time zone. Defaults are `1000`, `1001` and `UTC`. The entrypoint can change ownership of the top directory only. |
+| `TV_DRI_DEVICE`, `TV_CONNECTOR` | Map `/dev/dri` or a specific card at the same path. The first connected HDMI port is selected by default. A name like `card0-HDMI-A-1` selects the port to wait for and use in UxPlay. |
+| `TV_SOUND_CONTROL`, `TV_SOUND_PCM` | Map one ALSA control node and one playback node. The sample uses `controlC0` and `pcmC0D3p`. |
+| `TV_ALSA_CARD`, `TV_AUDIO_DEVICE` | Optional ALSA card name or index and the UxPlay ALSA sink (`default`, e.g. `hdmi:CARD=0,DEV=0` for HDMI). Choose Kodi's output in its audio settings. |
+| `TV_DRM_DRIVER`, `TV_VIDEO_DECODER` | UxPlay KMS driver and GStreamer H.264 decoder. Defaults are automatic driver selection and `avdec_h264`. On compatible Intel hardware try `i915` and `vah264dec` with the render node mapped. |
+| `KODI_RENDERER`, `KODI_AUDIO_BACKEND`, `KODI_EXTRA_ARGS` | Kodi renderer, audio backend and optional arguments. The example uses `auto` and `alsa`. |
+| `TV_INTERFACE`, `TV_MDNS_HOST` | Supply one LAN interface to start container-local D-Bus and IPv4 Avahi. The host label defaults to `kodi-tv` without a domain suffix. |
+| `TV_AIRPLAY`, `TV_NAME`, `TV_AIRPLAY_PORT` | Set `TV_AIRPLAY=1` with `TV_INTERFACE` to accept casts. Defaults are off, `Kodi TV` and base port `7200`. |
+| `TV_INITIAL_VOLUME` | AirPlay starts at 30 on a scale of 0 to 100 until the first adjustment. The receiver remembers the last setting, including mute, in `/config/.airplay/volume.db`. Kodi volume stays independent. |
+| `TV_AIRPLAY_SYNC` | The default `bounded` mode uses the local clock to synchronize audio and video, ignoring stale timestamps. Use `off` for low latency. |
+| `TV_FRAME_STATS` | Set to 1 to log frame counts for input, decoding, presentation and queuing about every five seconds. Defaults to 0. |
+| `KODI_REMOTE_IP`, `KODI_REMOTE_CIDR` | Leave both blank to disable the forwarder. To opt in, supply one assigned IPv4 address and its trusted private subnet, e.g. `192.168.50.20` and `192.168.50.0/24`. |
+
+Choose Screen Mirroring in Control Center on an Apple device to share the screen with sound. The audio output selector sends audio only and shows an AirPlay Audio notice on the TV. Some protected video may restrict mirroring.
+
+The image registers [76 optional add-ons](tv/build/tv-addons.txt), including FFmpeg Direct and OpenMPT. An empty profile works. Back up an existing profile and stop the previous player before reusing it. Kodi retains its service, unknown-source and add-on settings. UxPlay stores its generated identity in `/config/.airplay`. The sample mounts just the profile and selected devices, uses `no-new-privileges` and runs both players as the mapped user.
+
+To reuse an existing Docker volume, leave `TV_CONFIG=tv-config` and replace the top-level `volumes` section in the deployment copy of `compose.tv.yaml` with the following. Substitute your volume name for `kodi-config`.
+
+```yaml
+volumes:
+  tv-config:
+    external: true
+    name: kodi-config
+```
+
+### TV network access
+
+The TV example uses host networking. Review the services in an existing profile before starting. For UxPlay, limit access with the host firewall to trusted devices on the LAN. Allow mDNS on UDP 5353 and UxPlay's three consecutive TCP and UDP ports (7200–7202 by default). `TV_INTERFACE` selects mDNS announcements. UxPlay accepts connections without a PIN. Its Apple service types stay separate from Kodi's legacy `_kodi-airplay._tcp` and `_kodi-raop._tcp` announcements.
+
+The optional forwarder binds TCP 8080 (HTTP), TCP 9090 (JSON-RPC) and UDP 9777 (EventServer) only on `KODI_REMOTE_IP`, and checks peers against `KODI_REMOTE_CIDR`. The forwarder checks Kodi’s socket ownership through Linux `/proc` and skips traffic when it cannot confirm a local Kodi listener. Reserve these ports for Kodi on the host. This filter applies only to the forwarder. Keep **Allow remote control from applications on other systems** off. Enable only the local services you need in Kodi. For HTTP, set a strong password and require authentication. The TV build confines Kodi's HTTP listener to loopback.
+
+## General Image Compose Layers
 
 The deployment model is `compose.yaml` plus zero or more override files. In practice, users usually choose one display layer, optionally add one audio-runtime layer, and optionally add one network layer.
 
@@ -67,8 +118,8 @@ Rules of thumb:
 
 - Start with `compose.yaml`.
 - Add exactly one display layer in normal deployments.
-- Add `compose.audio-runtime.yaml` only when the chosen audio backend needs the host runtime directory and the display layer does not already provide it.
-- Add `compose.network-host.yaml` only when bridge mode is not enough for your discovery or LAN-control needs.
+- Add `compose.audio-runtime.yaml` for host audio sockets outside the Wayland layer.
+- Add `compose.network-host.yaml` when discovery or LAN control requires host networking.
 
 ## Compose Examples
 
@@ -153,7 +204,14 @@ docker compose \
 
 ## Build Locally
 
-The sections above assume you deploy the prebuilt GHCR image. Only use this path when you want to compile Kodi yourself instead of pulling `ghcr.io/smallmain/kodi-docker`.
+To build the TV extension with BuildKit, start from a full general image with the matching stable Kodi ref. The build fetches pinned UxPlay and add-on Git commits and Ubuntu library sources.
+
+```bash
+docker buildx build --load -f Dockerfile.tv -t kodi-local:tv \
+  --build-arg KODI_BASE=ghcr.io/smallmain/kodi-docker:latest .
+```
+
+To build the general image locally, set `KODI_VERSION=21.3-Omega` in `.env` to match the stable release. The local build argument `latest` follows the upstream Kodi feed.
 
 ```bash
 docker compose build
@@ -205,7 +263,7 @@ Bridge-mode Compose publishes these common ports by default:
 - `9777/udp`
 - `1900/udp`
 
-Kodi itself keeps the official default service state for fresh profiles. The published ports are there so that if a user later enables Web server, EventServer, or discovery features inside Kodi, the container does not need to be rebuilt.
+Fresh profiles keep Kodi’s default service settings. These port mappings take effect when you enable the corresponding service in Kodi.
 
 ## Software Rendering
 
@@ -214,7 +272,7 @@ Software rendering is built into the image. When you set `KODI_RENDERER=software
 - `LIBGL_ALWAYS_SOFTWARE=1`
 - `GALLIUM_DRIVER=llvmpipe`
 
-This does not remove the host-side requirements for display or audio backends. It only changes how Mesa renders inside the container.
+Mesa renders inside the container. The chosen display and audio backends still need their host devices or sockets.
 
 ## docker run Example
 
@@ -243,12 +301,10 @@ docker run --rm \
 
 ## CI And Publishing
 
-- Pull requests and pushes to `main` run shell, Dockerfile, Compose, and smoke-build checks.
-- CI smoke builds disable binary add-on compilation to keep verification time reasonable.
-- A daily automation checks the upstream Kodi release feed, creates a new numbered repository release when needed, and refreshes the generated release matrix in both README files.
-- Pushes to `main` publish `ghcr.io/<owner>/kodi-docker:main`.
-- Tags matching `v*` rebuild `ghcr.io/<owner>/kodi-docker:X.Y.Z` from the exact Kodi version recorded in `.github/kodi-release-map.json`.
-- `latest` always points to the numbered release recorded as current latest in the generated release matrix.
+- Run `python3 -B -m unittest discover -s tests -v` and `python3 -B .github/scripts/render_release_matrix.py --check` offline. CI also checks shell scripts, both Dockerfiles and Compose. Pull requests build a cached amd64 smoke image with binary add-on compilation disabled.
+- Pushes to `main` build Kodi once per native architecture, using `stable_kodi_version` in [the release map](.github/kodi-release-map.json). The launcher checks run on the full amd64 build. The general manifest publishes as `main` and `latest`.
+- Each TV build consumes the matching digest from the same run. The `tv` manifest requires amd64 and includes arm64 when its full build succeeds. Check available platforms with `docker buildx imagetools inspect ghcr.io/smallmain/kodi-docker:tv`.
+- Daily upstream checks update the numbered release map and both README files. Automated releases and `v*` tag builds publish only the mapped `X.Y.Z` image tag.
 
 ## Sources
 
@@ -258,4 +314,4 @@ docker run --rm \
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+Repository scripts use the [MIT license](LICENSE). Kodi, [UxPlay](https://github.com/FDH2/UxPlay), the add-ons and other bundled software retain their own licenses.

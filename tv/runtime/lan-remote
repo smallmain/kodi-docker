@@ -1,0 +1,133 @@
+#!/usr/bin/python3 -s
+"""Forward only approved IPv4 peers to Kodi's loopback services."""
+import asyncio
+import ipaddress
+import os
+from pathlib import Path
+import socket
+import sys
+
+from tv_config import remote_settings
+
+LOCAL = "127.0.0.1"
+HTTP, RPC, EVENTS = 8080, 9090, 9777
+
+
+def permitted(peer, network):
+    return network.network_address < ipaddress.IPv4Address(peer) < network.broadcast_address
+
+
+class KodiListeners:
+    """Host networking shares loopback. Forward only to sockets owned by Kodi."""
+
+    def __init__(self, proc):
+        self.proc = proc
+        self.cache = {}
+
+    def owns(self, port):
+        # Recheck the descriptor on every use, including every EventServer packet.
+        if port in self.cache:
+            fd, target = self.cache[port]
+            try:
+                if os.readlink(fd) == target:
+                    return True
+            except OSError:
+                pass
+            del self.cache[port]
+
+        # /proc/PID/net is namespace-wide. Match each socket inode to PID/fd.
+        table, state = ("udp", "07") if port == EVENTS else ("tcp", "0A")
+        host = int.from_bytes(socket.inet_aton(LOCAL), sys.byteorder)
+        endpoint = f"{host:08X}:{port:04X}"
+        try:
+            with (self.proc / "net" / table).open() as rows:
+                sockets = {f"socket:[{fields[9]}]" for row in rows
+                           if len(fields := row.split()) >= 10 and fields[1] == endpoint and fields[3] == state}
+            if not sockets:
+                return False
+            for fd in (self.proc / "fd").iterdir():
+                try:
+                    target = os.readlink(fd)
+                except OSError:
+                    continue
+                if target in sockets:
+                    self.cache[port] = fd, target
+                    return True
+        except OSError:
+            pass
+        return False
+
+
+async def pipe(reader, writer):
+    while data := await reader.read(65536):
+        writer.write(data)
+        await writer.drain()
+
+
+async def serve(reader, writer, network, listeners):
+    other = None
+    tasks = set()
+    try:
+        if not permitted(writer.get_extra_info("peername")[0], network):
+            return
+        port = writer.get_extra_info("sockname")[1]
+        if port not in (HTTP, RPC) or not listeners.owns(port):
+            return
+        upstream, other = await asyncio.wait_for(asyncio.open_connection(LOCAL, port), 2)
+        tasks = {asyncio.create_task(pipe(reader, other)), asyncio.create_task(pipe(upstream, writer))}
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+    except (OSError, asyncio.TimeoutError):
+        pass
+    finally:
+        for task in tasks:
+            task.cancel()
+        writer.close()
+        if other:
+            other.close()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+
+class Events(asyncio.DatagramProtocol):
+    def __init__(self, output, network, listeners):
+        self.output = output
+        self.network = network
+        self.listeners = listeners
+
+    def datagram_received(self, data, addr):
+        if (permitted(addr[0], self.network) and data.startswith(b"XBMC")
+                and 32 <= len(data) <= 1024 and self.listeners.owns(EVENTS)):
+            try:
+                self.output.send(data)
+            except OSError:
+                pass
+
+
+async def main():
+    settings = remote_settings(os.environ)
+    if not settings:
+        return
+    address, network = settings
+    listeners = KodiListeners(Path("/proc") / str(int(sys.argv[1])))
+    loop = asyncio.get_running_loop()
+
+    async def handle(reader, writer):
+        await serve(reader, writer, network, listeners)
+
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as out:
+        out.setblocking(False)
+        out.connect((LOCAL, EVENTS))
+        web = await asyncio.start_server(handle, str(address), HTTP, family=socket.AF_INET)
+        rpc = await asyncio.start_server(handle, str(address), RPC, family=socket.AF_INET)
+        async with web, rpc:
+            transport, _ = await loop.create_datagram_endpoint(
+                lambda: Events(out, network, listeners), local_addr=(str(address), EVENTS), family=socket.AF_INET)
+            try:
+                print("[remote] TCP 8080/9090 and UDP 9777 on", address, "for", network, flush=True)
+                await asyncio.gather(web.serve_forever(), rpc.serve_forever())
+            finally:
+                transport.close()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

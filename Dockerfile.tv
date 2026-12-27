@@ -1,0 +1,80 @@
+# syntax=docker/dockerfile:1
+# CI supplies the digest produced by the matching native build.
+ARG KODI_BASE=ghcr.io/smallmain/kodi-docker:latest
+FROM ${KODI_BASE} AS media
+ARG DEBIAN_FRONTEND=noninteractive
+# hadolint ignore=DL3008
+RUN set -eu; \
+    test "$(cat /usr/local/share/kodi-build/kodi-ref)" = 21.3-Omega; \
+    apt-get -o Acquire::Retries=3 -o Acquire::Languages=none update; \
+    apt-get install -y --no-install-recommends \
+      avahi-daemon avahi-utils libavahi-compat-libdnssd-dev libopenmpt-dev libplist-dev \
+      gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad \
+      gstreamer1.0-libav gstreamer1.0-tools gstreamer1.0-alsa python3-gst-1.0; \
+    rm -rf /var/lib/apt/lists/*; \
+    for gst in rsvgdec imagefreeze kmssink alsasink rtph264pay avdec_h264 avdec_aac avdec_alac; do \
+      HOME=/tmp gst-inspect-1.0 "$gst" >/dev/null; \
+    done
+
+FROM media AS receiver
+WORKDIR /opt/uxplay
+# hadolint ignore=DL3008
+RUN apt-get -o Acquire::Retries=3 update && apt-get install -y --no-install-recommends \
+      libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libssl-dev \
+    && rm -rf /var/lib/apt/lists/*
+# UxPlay v1.73.7. Keep the renderer patches tied to this commit.
+ADD https://github.com/FDH2/UxPlay.git#df67c212a433cf6dda3676dd40c097900d24e645 ./
+COPY tv/build/tv-output.h renderers/
+COPY tv/build/prepare.py tv/build/tv-volume.h ./
+RUN python3 prepare.py \
+    && cmake -S . -B build -DNO_MARCH_NATIVE=ON -DNO_X11_DEPS=ON -DCMAKE_BUILD_TYPE=Release \
+    && cmake --build build --parallel 2
+
+FROM media AS discovery
+WORKDIR /tmp/src
+# Use the Ubuntu sources corresponding to the system libraries in the base.
+# hadolint ignore=DL3008,DL3009
+RUN set -eu; \
+    apt-get -o Acquire::Retries=3 -o Acquire::Languages=none update; \
+    apt-get install -y --no-install-recommends libdbus-1-dev libexpat1-dev libgnutls28-dev; \
+    apt-get -o Acquire::Retries=3 source avahi libmicrohttpd; \
+    mv avahi-*/ /opt/avahi; \
+    mv libmicrohttpd-*/ /opt/libmicrohttpd
+COPY tv/build/service-types.py tv/build/configure-client /tmp/
+RUN bash /tmp/configure-client
+COPY tv/build/web-loopback.py tv/build/compile-web /tmp/
+RUN sh /tmp/compile-web
+
+FROM media AS extra
+WORKDIR /opt/extra
+ADD https://github.com/xbmc/inputstream.ffmpegdirect.git#3c596496d2360f7b25ff58886a81cb1273266481 inputstream.ffmpegdirect/
+ADD https://github.com/xbmc/audiodecoder.openmpt.git#ad7740fc67fd0cad3ec4203a2353e3f4516b8d71 audiodecoder.openmpt/
+RUN set -eu; for id in inputstream.ffmpegdirect audiodecoder.openmpt; do \
+      cmake -S "$id" -B "build-$id" -DKodi_DIR=/usr/local/lib/kodi/cmake \
+        -DCMAKE_INSTALL_PREFIX=/usr/local -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=1; \
+      cmake --build "build-$id" --parallel 2; \
+      DESTDIR=/opt/stage cmake --install "build-$id" --strip; \
+      test -f "/opt/stage/usr/local/share/kodi/addons/$id/addon.xml"; \
+      test -f "/opt/stage/usr/local/lib/kodi/addons/$id/$id.so"; \
+      install -Dm644 "$id/LICENSE.md" "/opt/stage/usr/local/share/doc/$id/LICENSE.md"; \
+    done
+
+FROM media AS tv
+COPY --from=receiver /opt/uxplay/build/uxplay /usr/local/bin/uxplay
+COPY --from=receiver /opt/uxplay/LICENSE /opt/uxplay/lib/llhttp/LICENSE-MIT /usr/local/share/doc/uxplay/
+COPY --from=discovery /tmp/libmicrohttpd.so.12 /tmp/libavahi-client.so.3 /opt/kodi-discovery/
+COPY --from=discovery /opt/libmicrohttpd/COPYING /opt/kodi-discovery/COPYING.microhttpd
+COPY --from=discovery /opt/avahi/LICENSE /opt/kodi-discovery/LICENSE
+COPY --from=extra /opt/stage/usr/local/ /usr/local/
+COPY tv/build/tv-addons.txt tv/build/bundle-defaults.py tv/build/estuary.py /tmp/
+RUN export HOME=/tmp && uxplay -v \
+    && LD_LIBRARY_PATH=/opt/kodi-discovery /usr/local/lib/kodi/kodi.bin --version \
+    && LD_LIBRARY_PATH=/opt/kodi-discovery python3 /tmp/bundle-defaults.py \
+    && python3 /tmp/estuary.py
+COPY tv/runtime/avahi-daemon.conf /etc/avahi/avahi-daemon.conf
+COPY tv/runtime/audio-screen.svg /usr/local/share/kodi-tv/
+COPY tv/runtime/tv_config.py /usr/local/bin/
+COPY --chmod=0755 tv/runtime/cast-init tv/runtime/tv-session tv/runtime/lan-remote /usr/local/bin/
+ENV KODI_VIDEO_BACKEND=drm KODI_EXECUTABLE=/usr/local/bin/tv-session \
+    LOCAL_UID=1000 LOCAL_GID=1001 PYTHONUNBUFFERED=1
+ENTRYPOINT ["tini", "--", "/usr/local/bin/cast-init"]

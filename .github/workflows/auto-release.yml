@@ -219,8 +219,11 @@ jobs:
             org.opencontainers.image.version=${{ needs.prepare.outputs.release_version }}
           tags: ${{ env.IMAGE_NAME }}
           outputs: type=image,push-by-digest=true,name-canonical=true,push=true
-          cache-from: type=gha,scope=${{ env.CACHE_SCOPE }}-${{ env.PLATFORM_PAIR }}
-          cache-to: type=gha,mode=max,scope=${{ env.CACHE_SCOPE }}-${{ env.PLATFORM_PAIR }}
+          cache-from: |
+            type=gha,scope=${{ env.CACHE_SCOPE }}-${{ env.PLATFORM_PAIR }}
+            type=registry,ref=${{ env.IMAGE_NAME }}:latest
+            type=registry,ref=${{ env.IMAGE_NAME }}:${{ needs.prepare.outputs.release_version }}
+          cache-to: type=inline
 
       - name: Export digest
         run: |
@@ -290,8 +293,6 @@ jobs:
           RELEASE_VERSION: ${{ needs.prepare.outputs.release_version }}
         run: |
           docker buildx imagetools create \
-            -t "${{ env.IMAGE_NAME }}:main" \
-            -t "${{ env.IMAGE_NAME }}:latest" \
             -t "${{ env.IMAGE_NAME }}:${RELEASE_VERSION}" \
             $(printf '${{ env.IMAGE_NAME }}@sha256:%s ' *)
 
